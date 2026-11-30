@@ -181,7 +181,9 @@ export function ResultView({
   const handleDownloadFiles = async () => {
     const out = await buildExport();
     downloadBlobToFiles(out);
-    setSaveFeedback(`Файл ${out.fileName} (${(out.blob.size / (1024 * 1024)).toFixed(2)} МБ) сохранён.`);
+    setSaveFeedback(
+      `Файл ${out.fileName} (${(out.blob.size / (1024 * 1024)).toFixed(2)} МБ) сохранён в загрузки устройства / галерею.`
+    );
   };
 
   const resetView = () => {
@@ -445,25 +447,25 @@ export function ResultView({
             <button
               type="button"
               className="btn btn-primary btn-block"
-              onClick={handleSaveGallery}
-              disabled={exporting}
-            >
-              <Share2 size={17} />
-              {exporting
-                ? 'Подготовка файла…'
-                : hasShare
-                  ? 'Сохранить в галерею'
-                  : 'Сохранить (Поделиться / Скачать)'}
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-block"
               onClick={handleDownloadFiles}
               disabled={exporting}
             >
-              <Download size={17} /> Скачать в файлы ({exportFormat === 'tiff16' ? 'TIFF 16-bit' : exportFormat.toUpperCase()})
+              <Download size={17} />
+              {exporting
+                ? 'Подготовка файла…'
+                : `Сохранить фото (${exportFormat === 'tiff16' ? 'TIFF 16-bit' : exportFormat.toUpperCase()})`}
             </button>
+
+            {hasShare && (
+              <button
+                type="button"
+                className="btn btn-block"
+                onClick={handleSaveGallery}
+                disabled={exporting}
+              >
+                <Share2 size={17} /> Поделиться / В Фото (iOS)
+              </button>
+            )}
 
             <div className="segmented" style={{ marginTop: 4 }}>
               <button type="button" className="btn btn-sm" onClick={onReprocess}>
