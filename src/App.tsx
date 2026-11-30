@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Info, Layers, Monitor, Smartphone } from 'lucide-react';
+import {
+  ArrowLeft,
+  Home,
+  Info,
+  Layers,
+  Monitor,
+  Moon,
+  Smartphone,
+  Sun,
+  SunMedium,
+} from 'lucide-react';
 import { CompatModal } from './components/CompatModal';
 import { HomeView } from './components/HomeView';
 import { ResultView } from './components/ResultView';
@@ -16,11 +26,22 @@ import { cacheSessionFiles, clearSessionCache } from './utils/storage';
 import { ProcessingClient } from './workers/workerClient';
 
 type LayoutMode = 'mobile' | 'desktop';
+type ThemeMode = 'dark' | 'light';
 
 function detectInitialLayout(): LayoutMode {
   if (typeof window === 'undefined') return 'mobile';
   const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
   return window.innerWidth < 880 || coarse ? 'mobile' : 'desktop';
+}
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem('lumistack-theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dark';
 }
 
 function compareByFileName(a: LoadedFrameItem, b: LoadedFrameItem): number {
@@ -33,6 +54,7 @@ function compareByFileName(a: LoadedFrameItem, b: LoadedFrameItem): number {
 export function App() {
   const [mode, setMode] = useState<AppMode>('home');
   const [layout, setLayout] = useState<LayoutMode>(detectInitialLayout);
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [showCompat, setShowCompat] = useState(false);
   const [autoSortByName, setAutoSortByName] = useState(true);
 
@@ -66,7 +88,15 @@ export function App() {
     workerRef.current = new ProcessingClient();
   }
 
-  // Cleanup on unmount
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('lumistack-theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
   useEffect(() => {
     return () => {
       workerRef.current?.cancel();
@@ -75,6 +105,13 @@ export function App() {
 
   const currentFrames = mode === 'hdr' ? hdrFrames : focusFrames;
   const setCurrentFrames = mode === 'hdr' ? setHdrFrames : setFocusFrames;
+
+  const switchMode = (nextMode: AppMode) => {
+    if (processing) return;
+    setMode(nextMode);
+    setResult(null);
+    setErrorMsg(null);
+  };
 
   const handleAddFiles = async (fileList: FileList | File[]) => {
     if (mode === 'home') return;
@@ -209,28 +246,24 @@ export function App() {
   };
 
   return (
-    <div className={`app-shell layout-${layout}`}>
+    <div className="app-shell" data-view={layout} data-theme={theme}>
       <header className="topbar">
-        <div className="brand-group">
+        <div className="brand">
           {mode !== 'home' ? (
             <button
               type="button"
               className="icon-btn"
               onClick={() => {
-                if (result) {
-                  setResult(null);
-                } else if (!processing) {
-                  setMode('home');
-                  setErrorMsg(null);
-                }
+                if (result) setResult(null);
+                else if (!processing) switchMode('home');
               }}
               aria-label="Назад"
             >
-              <ArrowLeft size={18} />
+              <ArrowLeft size={17} />
             </button>
           ) : (
-            <div className="brand-logo">
-              <Layers size={19} color="#38bdf8" />
+            <div className="brand-icon">
+              <Layers size={22} />
             </div>
           )}
           <div>
@@ -240,40 +273,80 @@ export function App() {
                 ? 'Focus & HDR Studio'
                 : mode === 'focus'
                   ? 'Focus Stacking'
-                  : 'Exposure Bracketing / HDR'}
+                  : 'HDR / Bracketing'}
             </span>
           </div>
         </div>
 
+        <nav className="desktop-nav" aria-label="Навигация">
+          <button
+            type="button"
+            className={`nav-btn ${mode === 'home' ? 'active' : ''}`}
+            onClick={() => switchMode('home')}
+          >
+            <Home size={16} /> <span>Главная</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${mode === 'focus' ? 'active' : ''}`}
+            onClick={() => switchMode('focus')}
+          >
+            <Layers size={16} /> <span>Focus Stacking</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${mode === 'hdr' ? 'active' : ''}`}
+            onClick={() => switchMode('hdr')}
+          >
+            <SunMedium size={16} /> <span>HDR / Exposure</span>
+          </button>
+        </nav>
+
         <div className="topbar-actions">
-          <div className="mode-switch" role="group" aria-label="Режим интерфейса">
+          <div className="view-switch" role="group" aria-label="Режим интерфейса">
             <button
               type="button"
-              className={layout === 'mobile' ? 'active' : ''}
+              className={`view-switch-btn ${layout === 'mobile' ? 'active' : ''}`}
               onClick={() => setLayout('mobile')}
+              title="Мобильный интерфейс"
             >
-              <Smartphone size={14} /> Mobile
+              <Smartphone size={13} /> <span>Мобильный</span>
             </button>
             <button
               type="button"
-              className={layout === 'desktop' ? 'active' : ''}
+              className={`view-switch-btn ${layout === 'desktop' ? 'active' : ''}`}
               onClick={() => setLayout('desktop')}
+              title="Десктопный интерфейс"
             >
-              <Monitor size={14} /> Desktop
+              <Monitor size={13} /> <span>ПК</span>
             </button>
           </div>
+
           <button
             type="button"
             className="icon-btn"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            aria-label="Переключить тему"
+            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+          >
+            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn desktop-only"
             onClick={() => setShowCompat(true)}
             aria-label="Совместимость устройства"
+            title="Совместимость устройства"
           >
-            <Info size={18} />
+            <Info size={16} />
           </button>
         </div>
       </header>
 
-      {mode === 'home' && <HomeView onSelectMode={(m) => { setMode(m); setResult(null); setErrorMsg(null); }} />}
+      {mode === 'home' && (
+        <HomeView onSelectMode={(m) => switchMode(m)} />
+      )}
 
       {mode !== 'home' && result && (
         <ResultView
@@ -310,6 +383,37 @@ export function App() {
           onCancel={handleCancel}
         />
       )}
+
+      <nav className="mobile-tabbar" aria-label="Мобильная навигация">
+        <button
+          type="button"
+          className={`nav-btn ${mode === 'home' ? 'active' : ''}`}
+          onClick={() => switchMode('home')}
+        >
+          <Home size={18} /> <span>Главная</span>
+        </button>
+        <button
+          type="button"
+          className={`nav-btn ${mode === 'focus' ? 'active' : ''}`}
+          onClick={() => switchMode('focus')}
+        >
+          <Layers size={18} /> <span>Focus</span>
+        </button>
+        <button
+          type="button"
+          className={`nav-btn ${mode === 'hdr' ? 'active' : ''}`}
+          onClick={() => switchMode('hdr')}
+        >
+          <SunMedium size={18} /> <span>HDR</span>
+        </button>
+        <button
+          type="button"
+          className={`nav-btn ${showCompat ? 'active' : ''}`}
+          onClick={() => setShowCompat(true)}
+        >
+          <Info size={18} /> <span>Инфо</span>
+        </button>
+      </nav>
 
       {showCompat && <CompatModal onClose={() => setShowCompat(false)} />}
     </div>

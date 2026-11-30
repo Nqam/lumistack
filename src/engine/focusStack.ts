@@ -74,8 +74,36 @@ function reconstructFromLaplacianPyramid(cv: CV, lap: CV[], scope: MatScope): CV
   return current;
 }
 
+function fastPow(x: number, power: number): number {
+  if (power === 1.5) return x * Math.sqrt(x);
+  if (power === 2.5) return x * x * Math.sqrt(x);
+  if (power === 3.0) return x * x * x;
+  if (power === 3.5) {
+    const x2 = x * x;
+    return x2 * x * Math.sqrt(x);
+  }
+  if (power === 4.0) {
+    const x2 = x * x;
+    return x2 * x2;
+  }
+  if (power === 4.5) {
+    const x2 = x * x;
+    return x2 * x2 * Math.sqrt(x);
+  }
+  if (power === 5.0) {
+    const x2 = x * x;
+    return x2 * x2 * x;
+  }
+  if (power === 5.5) {
+    const x2 = x * x;
+    return x2 * x2 * x * Math.sqrt(x);
+  }
+  return Math.pow(x, power);
+}
+
 /**
  * Computes smoothed 1-channel focus energy CV_32FC1 for a pyramid level (Laplacian + Sobel gradient).
+ * Uses direct TypedArray loops to avoid cv.split / 3x cv.absdiff allocations.
  */
 function computeLevelEnergy(cv: CV, lapLevel: CV, gaussLevel: CV, isBase: boolean, scope: MatScope): CV {
   const gray = scope.track(new cv.Mat());
@@ -86,34 +114,28 @@ function computeLevelEnergy(cv: CV, lapLevel: CV, gaussLevel: CV, isBase: boolea
   cv.Sobel(gray, gx, cv.CV_32F, 1, 0, 3);
   cv.Sobel(gray, gy, cv.CV_32F, 0, 1, 3);
 
-  const absGx = scope.track(new cv.Mat());
-  const absGy = scope.track(new cv.Mat());
-  cv.absdiff(gx, scope.track(cv.Mat.zeros(gx.rows, gx.cols, cv.CV_32F)), absGx);
-  cv.absdiff(gy, scope.track(cv.Mat.zeros(gy.rows, gy.cols, cv.CV_32F)), absGy);
+  const rows = lapLevel.rows;
+  const cols = lapLevel.cols;
+  const n = rows * cols;
+  const gxData: Float32Array = gx.data32F;
+  const gyData: Float32Array = gy.data32F;
+  const rawEnergy = new Float32Array(n);
 
-  const grad = scope.track(new cv.Mat());
-  cv.add(absGx, absGy, grad);
-
-  let combined: CV;
   if (isBase) {
-    combined = grad;
-  } else {
-    // Include multi-channel Laplacian magnitude so chromatic fine details also contribute
-    const channels = scope.track(new cv.MatVector());
-    cv.split(lapLevel, channels);
-    const lapSum = scope.track(cv.Mat.zeros(lapLevel.rows, lapLevel.cols, cv.CV_32F));
-    const zero = scope.track(cv.Mat.zeros(lapLevel.rows, lapLevel.cols, cv.CV_32F));
-    for (let c = 0; c < 3; c++) {
-      const ch = scope.track(channels.get(c));
-      const absC = scope.track(new cv.Mat());
-      cv.absdiff(ch, zero, absC);
-      cv.add(lapSum, absC, lapSum);
+    for (let p = 0; p < n; p++) {
+      rawEnergy[p] = Math.abs(gxData[p]) + Math.abs(gyData[p]);
     }
-    combined = scope.track(new cv.Mat());
-    cv.addWeighted(lapSum, 1.0, grad, 0.35, 0.0, combined);
+  } else {
+    const lapData: Float32Array = lapLevel.data32F;
+    for (let p = 0, p3 = 0; p < n; p++, p3 += 3) {
+      const lapMag =
+        Math.abs(lapData[p3]) + Math.abs(lapData[p3 + 1]) + Math.abs(lapData[p3 + 2]);
+      const gradMag = Math.abs(gxData[p]) + Math.abs(gyData[p]);
+      rawEnergy[p] = lapMag + 0.35 * gradMag;
+    }
   }
 
-  // Gaussian spatial smoothing suppresses sensor noise spikes and prevents halos
+  const combined = scope.track(cv.matFromArray(rows, cols, cv.CV_32F, rawEnergy));
   const smooth = scope.track(new cv.Mat());
   cv.GaussianBlur(combined, smooth, new cv.Size(5, 5), 1.3);
   return smooth;
@@ -233,17 +255,17 @@ async function fuseStackStreaming(
               cv.pyrDown(wMask, down);
               wMask = down;
             }
-            const w3 = scope.track(new cv.Mat());
-            const wVec = scope.track(new cv.MatVector());
-            wVec.push_back(wMask);
-            wVec.push_back(wMask);
-            wVec.push_back(wMask);
-            cv.merge(wVec, w3);
-
-            const weighted = scope.track(new cv.Mat());
-            cv.multiply(lap[l], w3, weighted);
-            cv.add(accumLap[l], weighted, accumLap[l]);
-            cv.add(accumWeight[l], wMask, accumWeight[l]);
+            const wData: Float32Array = wMask.data32F;
+            const lapData: Float32Array = lap[l].data32F;
+            const accLData: Float32Array = accumLap[l].data32F;
+            const accWData: Float32Array = accumWeight[l].data32F;
+            for (let p = 0, p3 = 0; p < wData.length; p++, p3 += 3) {
+              const wt = wData[p];
+              accLData[p3] += lapData[p3] * wt;
+              accLData[p3 + 1] += lapData[p3 + 1] * wt;
+              accLData[p3 + 2] += lapData[p3 + 2] * wt;
+              accWData[p] += wt;
+            }
           }
 
           if (bestFrameIndex) {
@@ -255,35 +277,33 @@ async function fuseStackStreaming(
             const isBase = l === levels - 1;
             const energy = computeLevelEnergy(cv, lap[l], gauss[l], isBase, scope);
             const eData: Float32Array = energy.data32F;
+            const lapData: Float32Array = lap[l].data32F;
+            const accLData: Float32Array = accumLap[l].data32F;
+            const accWData: Float32Array = accumWeight[l].data32F;
+            const power = isBase ? 1.5 : Math.max(2.5, 5.5 - l * 0.5);
 
             if (l === 0) {
-              for (let p = 0; p < eData.length; p++) {
-                if (eData[p] > bestFineEnergy[p]) {
-                  bestFineEnergy[p] = eData[p];
+              for (let p = 0, p3 = 0; p < eData.length; p++, p3 += 3) {
+                const e = eData[p];
+                if (e > bestFineEnergy[p]) {
+                  bestFineEnergy[p] = e;
                   if (bestFrameIndex) bestFrameIndex[p] = i;
                 }
+                const wt = fastPow(e * 20.0 + 1e-3, power);
+                accLData[p3] += lapData[p3] * wt;
+                accLData[p3 + 1] += lapData[p3 + 1] * wt;
+                accLData[p3 + 2] += lapData[p3 + 2] * wt;
+                accWData[p] += wt;
+              }
+            } else {
+              for (let p = 0, p3 = 0; p < eData.length; p++, p3 += 3) {
+                const wt = fastPow(eData[p] * 20.0 + 1e-3, power);
+                accLData[p3] += lapData[p3] * wt;
+                accLData[p3 + 1] += lapData[p3 + 1] * wt;
+                accLData[p3 + 2] += lapData[p3 + 2] * wt;
+                accWData[p] += wt;
               }
             }
-
-            const power = isBase ? 1.5 : Math.max(2.5, 5.5 - l * 0.5);
-            const wArr = new Float32Array(eData.length);
-            for (let p = 0; p < eData.length; p++) {
-              const scaled = eData[p] * 20.0 + 1e-3;
-              wArr[p] = Math.pow(scaled, power);
-            }
-
-            const wMat = scope.track(cv.matFromArray(energy.rows, energy.cols, cv.CV_32F, wArr));
-            const wVec = scope.track(new cv.MatVector());
-            wVec.push_back(wMat);
-            wVec.push_back(wMat);
-            wVec.push_back(wMat);
-            const w3 = scope.track(new cv.Mat());
-            cv.merge(wVec, w3);
-
-            const weighted = scope.track(new cv.Mat());
-            cv.multiply(lap[l], w3, weighted);
-            cv.add(accumLap[l], weighted, accumLap[l]);
-            cv.add(accumWeight[l], wMat, accumWeight[l]);
           }
         }
       } finally {
@@ -293,30 +313,21 @@ async function fuseStackStreaming(
       onFrameDone?.(donePasses, totalPasses);
     }
 
-    // Normalize each pyramid level by accumulated weight and reconstruct
+    // Normalize each pyramid level in-place by accumulated weight and reconstruct
     const finalScope = new MatScope();
     try {
-      const normalizedLap: CV[] = [];
       for (let l = 0; l < levels; l++) {
-        const wSafe = finalScope.track(new cv.Mat());
-        const eps = finalScope.track(
-          new cv.Mat(accumWeight[l].rows, accumWeight[l].cols, cv.CV_32F, new cv.Scalar(1e-6))
-        );
-        cv.add(accumWeight[l], eps, wSafe);
-
-        const wVec = finalScope.track(new cv.MatVector());
-        wVec.push_back(wSafe);
-        wVec.push_back(wSafe);
-        wVec.push_back(wSafe);
-        const w3 = finalScope.track(new cv.Mat());
-        cv.merge(wVec, w3);
-
-        const norm = finalScope.track(new cv.Mat());
-        cv.divide(accumLap[l], w3, norm);
-        normalizedLap.push(norm);
+        const accLData: Float32Array = accumLap[l].data32F;
+        const accWData: Float32Array = accumWeight[l].data32F;
+        for (let p = 0, p3 = 0; p < accWData.length; p++, p3 += 3) {
+          const inv = 1.0 / (accWData[p] + 1e-6);
+          accLData[p3] *= inv;
+          accLData[p3 + 1] *= inv;
+          accLData[p3 + 2] *= inv;
+        }
       }
 
-      const reconstructed = reconstructFromLaplacianPyramid(cv, normalizedLap, finalScope);
+      const reconstructed = reconstructFromLaplacianPyramid(cv, accumLap, finalScope);
       const rgba = mat32FC3ToRgba(cv, reconstructed);
       const floatRgb = mat32FC3ToFloatRgb(reconstructed);
 
@@ -365,6 +376,7 @@ export async function runFocusStack(
   const cv = await getOpenCV();
 
   const maxDim = options.quality === 'preview' ? options.previewMaxDim ?? 1600 : undefined;
+  const regDecodeMaxDim = maxDim ? Math.min(640, maxDim) : 640;
 
   let refExif: DecodedFrame['exif'] | undefined;
   let refRawExifDataUrl: string | undefined;
@@ -376,20 +388,26 @@ export async function runFocusStack(
     cv,
     frameCount,
     async (i) => {
-      const f = await getDecodedFrame(i, maxDim);
+      // Decode at registration resolution (<= 640px) for fast alignment without full-res overhead
+      const f = await getDecodedFrame(i, regDecodeMaxDim);
+      const origW = f.originalWidth ?? f.width;
+      const origH = f.originalHeight ?? f.height;
+      const targetScale = maxDim ? Math.min(1, maxDim / Math.max(origW, origH)) : 1;
+      const fw = Math.max(1, Math.round(origW * targetScale));
+      const fh = Math.max(1, Math.round(origH * targetScale));
       if (fullW === 0) {
-        fullW = f.width;
-        fullH = f.height;
-      } else if (f.width !== fullW || f.height !== fullH) {
+        fullW = fw;
+        fullH = fh;
+      } else if (fw !== fullW || fh !== fullH) {
         throw new Error(
-          `Кадр #${i + 1} имеет разрешение ${f.width}×${f.height}, отличное от опорного ${fullW}×${fullH}.`
+          `Кадр #${i + 1} имеет разрешение ${fw}×${fh}, отличное от опорного ${fullW}×${fullH}.`
         );
       }
       if (i === Math.floor(frameCount / 2)) {
         refExif = f.exif;
         refRawExifDataUrl = f.rawExifDataUrl;
       }
-      return { rgba: f.rgba, width: f.width, height: f.height };
+      return { rgba: f.rgba, width: f.width, height: f.height, fullWidth: fw, fullHeight: fh };
     },
     options.alignment,
     (step, total) => {
@@ -410,6 +428,9 @@ export async function runFocusStack(
 
   let referenceRgba: Uint8ClampedArray | null = null;
   const getAlignedRoiFrame = async (i: number): Promise<Uint8ClampedArray> => {
+    if (i === alignment.referenceIndex && referenceRgba) {
+      return referenceRgba;
+    }
     const f = await getDecodedFrame(i, maxDim);
     const scope = new MatScope();
     try {
@@ -418,8 +439,8 @@ export async function runFocusStack(
         warpMatToCommonROI(cv, mat4, alignment.matrices[i], fullW, fullH, roi)
       );
       const buf = new Uint8ClampedArray(warped.data);
-      if (i === alignment.referenceIndex && !referenceRgba) {
-        referenceRgba = new Uint8ClampedArray(buf);
+      if (i === alignment.referenceIndex) {
+        referenceRgba = buf;
       }
       return buf;
     } finally {

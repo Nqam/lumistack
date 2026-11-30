@@ -32,6 +32,16 @@ function srgbToLinearLUT(): Float32Array {
 
 const SRGB_TO_LINEAR = srgbToLinearLUT();
 
+const WELL_EXPOSED_LUT = (() => {
+  const lut = new Float32Array(256);
+  const twoSigmaSq = 2 * 0.2 * 0.2;
+  for (let i = 0; i < 256; i++) {
+    const c = i / 255.0;
+    lut[i] = Math.exp(-((c - 0.5) ** 2) / twoSigmaSq);
+  }
+  return lut;
+})();
+
 function linearToSrgbChannel(v: number): number {
   const c = v < 0 ? 0 : v > 1 ? 1 : v;
   return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1.0 / 2.4) - 0.055;
@@ -65,21 +75,26 @@ function computeGhostWeight(
 
   for (let i = 0; i < n; i++) {
     const o = i * 4;
-    const rL = (0.2126 * refRgba[o] + 0.7152 * refRgba[o + 1] + 0.0722 * refRgba[o + 2]) / 255;
-    const fL = (0.2126 * frameRgba[o] + 0.7152 * frameRgba[o + 1] + 0.0722 * frameRgba[o + 2]) / 255;
+    const rR = refRgba[o];
+    const rG = refRgba[o + 1];
+    const rB = refRgba[o + 2];
+    const fR = frameRgba[o];
+    const fG = frameRgba[o + 1];
+    const fB = frameRgba[o + 2];
 
-    // Ignore comparison where reference itself is clipped or crushed
+    const rL = (0.2126 * rR + 0.7152 * rG + 0.0722 * rB) / 255;
+    const fL = (0.2126 * fR + 0.7152 * fG + 0.0722 * fB) / 255;
+
     if (rL > 0.93 || rL < 0.06 || fL > 0.96 || fL < 0.03) {
       out[i] = 1.0;
       continue;
     }
 
-    // Approximate linear luminance ratio
-    const rLin = Math.pow(rL, 2.2);
-    const fLinNorm = Math.pow(fL, 2.2) * scale;
+    const rLin = 0.2126 * SRGB_TO_LINEAR[rR] + 0.7152 * SRGB_TO_LINEAR[rG] + 0.0722 * SRGB_TO_LINEAR[rB];
+    const fLinNorm =
+      (0.2126 * SRGB_TO_LINEAR[fR] + 0.7152 * SRGB_TO_LINEAR[fG] + 0.0722 * SRGB_TO_LINEAR[fB]) * scale;
     const diff = Math.abs(rLin - fLinNorm) / Math.max(0.04, rLin + fLinNorm);
 
-    // Smooth falloff when structural brightness diverges > 28%
     if (diff < 0.28) {
       out[i] = 1.0;
     } else {
@@ -128,10 +143,9 @@ function mergeMertensNatural(
           : null;
 
       const w = new Float32Array(n);
-      const twoSigmaSq = 2 * 0.2 * 0.2;
+      const srcRgba = framesRgba[i];
 
-      for (let p = 0; p < n; p++) {
-        const p3 = p * 3;
+      for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
         const r = rgbData[p3];
         const g = rgbData[p3 + 1];
         const b = rgbData[p3 + 2];
@@ -143,11 +157,11 @@ function mergeMertensNatural(
         const mean = (r + g + b) / 3.0;
         const sat = Math.sqrt(((r - mean) ** 2 + (g - mean) ** 2 + (b - mean) ** 2) / 3.0);
 
-        // 3. Well-exposedness
-        const er = Math.exp(-((r - 0.5) ** 2) / twoSigmaSq);
-        const eg = Math.exp(-((g - 0.5) ** 2) / twoSigmaSq);
-        const eb = Math.exp(-((b - 0.5) ** 2) / twoSigmaSq);
-        const exposed = er * eg * eb;
+        // 3. Well-exposedness via 256-entry LUT (eliminates 3x Math.exp per pixel)
+        const exposed =
+          WELL_EXPOSED_LUT[srcRgba[p4]] *
+          WELL_EXPOSED_LUT[srcRgba[p4 + 1]] *
+          WELL_EXPOSED_LUT[srcRgba[p4 + 2]];
 
         const gFactor = ghost ? ghost[p] : 1.0;
         const val = (contrast + 1e-4) * (sat + 1e-2) * (exposed + 1e-4) * gFactor + 1e-12;
@@ -207,16 +221,15 @@ function mergeMertensNatural(
             cv.pyrDown(wCur, wDown);
             wCur = wDown;
           }
-          const wVec = scope.track(new cv.MatVector());
-          wVec.push_back(wCur);
-          wVec.push_back(wCur);
-          wVec.push_back(wCur);
-          const w3 = scope.track(new cv.Mat());
-          cv.merge(wVec, w3);
-
-          const contrib = scope.track(new cv.Mat());
-          cv.multiply(lapImg[l], w3, contrib);
-          cv.add(accumLap[l], contrib, accumLap[l]);
+          const wData: Float32Array = wCur.data32F;
+          const lapData: Float32Array = lapImg[l].data32F;
+          const accData: Float32Array = accumLap[l].data32F;
+          for (let p = 0, p3 = 0; p < wData.length; p++, p3 += 3) {
+            const wt = wData[p];
+            accData[p3] += lapData[p3] * wt;
+            accData[p3 + 1] += lapData[p3 + 1] * wt;
+            accData[p3 + 2] += lapData[p3 + 2] * wt;
+          }
         }
       } finally {
         scope.dispose();
@@ -431,19 +444,25 @@ export async function runHdrMerge(
   const cv = await getOpenCV();
 
   const maxDim = options.quality === 'preview' ? options.previewMaxDim ?? 1600 : undefined;
+  const regDecodeMaxDim = maxDim ? Math.min(1024, maxDim) : 1024;
 
   onProgress?.({ stage: 'Анализ EXIF и расчёт EV', percent: 8 });
   const rawEvs: number[] = [];
   let fullW = 0;
   let fullH = 0;
   for (let i = 0; i < frameCount; i++) {
-    const f = await getDecodedFrame(i, maxDim);
+    const f = await getDecodedFrame(i, regDecodeMaxDim);
+    const origW = f.originalWidth ?? f.width;
+    const origH = f.originalHeight ?? f.height;
+    const targetScale = maxDim ? Math.min(1, maxDim / Math.max(origW, origH)) : 1;
+    const fw = Math.max(1, Math.round(origW * targetScale));
+    const fh = Math.max(1, Math.round(origH * targetScale));
     if (fullW === 0) {
-      fullW = f.width;
-      fullH = f.height;
-    } else if (f.width !== fullW || f.height !== fullH) {
+      fullW = fw;
+      fullH = fh;
+    } else if (fw !== fullW || fh !== fullH) {
       throw new Error(
-        `Кадр #${i + 1} имеет разрешение ${f.width}×${f.height}, отличное от ${fullW}×${fullH}.`
+        `Кадр #${i + 1} имеет разрешение ${fw}×${fh}, отличное от ${fullW}×${fullH}.`
       );
     }
     const ev = f.exif.computedEv ?? estimateMeanLuminanceEv(f.rgba);
@@ -468,12 +487,17 @@ export async function runHdrMerge(
     cv,
     frameCount,
     async (sortedPos) => {
-      const f = await getDecodedFrame(indices[sortedPos], maxDim);
+      const f = await getDecodedFrame(indices[sortedPos], regDecodeMaxDim);
+      const origW = f.originalWidth ?? f.width;
+      const origH = f.originalHeight ?? f.height;
+      const targetScale = maxDim ? Math.min(1, maxDim / Math.max(origW, origH)) : 1;
+      const fw = Math.max(1, Math.round(origW * targetScale));
+      const fh = Math.max(1, Math.round(origH * targetScale));
       if (sortedPos === refSortedIdx) {
         refExif = f.exif;
         refRawExifDataUrl = f.rawExifDataUrl;
       }
-      return { rgba: f.rgba, width: f.width, height: f.height };
+      return { rgba: f.rgba, width: f.width, height: f.height, fullWidth: fw, fullHeight: fh };
     },
     refSortedIdx,
     options.align,
@@ -494,6 +518,9 @@ export async function runHdrMerge(
 
   let referenceRgba: Uint8ClampedArray | null = null;
   const getAlignedRoiFrame = async (sIdx: number): Promise<Uint8ClampedArray> => {
+    if (sIdx === refSortedIdx && referenceRgba) {
+      return referenceRgba;
+    }
     const f = await getDecodedFrame(indices[sIdx], maxDim);
     const scope = new MatScope();
     try {
@@ -501,8 +528,8 @@ export async function runHdrMerge(
       const { dx, dy } = alignment.shifts[sIdx];
       const shifted = scope.track(shiftMatToCommonROI(cv, mat4, dx, dy, fullW, fullH, roi));
       const buf = new Uint8ClampedArray(shifted.data);
-      if (sIdx === refSortedIdx && !referenceRgba) {
-        referenceRgba = new Uint8ClampedArray(buf);
+      if (sIdx === refSortedIdx) {
+        referenceRgba = buf;
       }
       return buf;
     } finally {

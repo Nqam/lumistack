@@ -17,6 +17,9 @@ export interface FrameExif {
 export interface DecodedFrame {
   width: number;
   height: number;
+  /** Original full sensor/image dimensions even when decoded with maxDim */
+  originalWidth?: number;
+  originalHeight?: number;
   rgba: Uint8ClampedArray;
   bitDepth: 8 | 16;
   /** Optional linear 3-channel RGB float [0..1] for 16-bit/RAW HDR */

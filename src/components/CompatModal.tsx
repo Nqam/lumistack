@@ -17,7 +17,7 @@ export function CompatModal({ onClose }: CompatModalProps) {
   const row = (label: string, value: string, ok = true) => (
     <div className="toggle-row">
       <span>{label}</span>
-      <span style={{ color: ok ? '#34d399' : '#fbbf24', fontWeight: 700 }}>{value}</span>
+      <span style={{ color: ok ? 'var(--success)' : 'var(--warn)', fontWeight: 700 }}>{value}</span>
     </div>
   );
 
@@ -38,7 +38,7 @@ export function CompatModal({ onClose }: CompatModalProps) {
         {row('Ядер CPU', `${cores}`, true)}
         {row('Оценка RAM браузера', devMem ? `${devMem} ГБ` : 'Скрыта браузером', true)}
 
-        <p style={{ margin: 0, fontSize: '0.82rem', color: '#94a3b8' }}>
+        <p className="muted small" style={{ margin: 0 }}>
           Для 24–60+ МП снимков LumiStack автоматически включает потоковую и тайловую обработку,
           освобождая память после каждого этапа. Если отдельные проприетарные RAW-файлы (например,
           новые сжатые форматы) не поддерживаются декодером FlashRaw, приложение сообщит об этом без

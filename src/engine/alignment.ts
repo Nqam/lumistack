@@ -114,7 +114,7 @@ function estimatePairwiseWarp(
     );
     const mask = scope.track(new cv.Mat());
     const critType = (cv.TermCriteria_COUNT ?? 1) + (cv.TermCriteria_EPS ?? 2);
-    const criteria = new cv.TermCriteria(critType, 60, 1e-4);
+    const criteria = new cv.TermCriteria(critType, 40, 5e-4);
 
     // Smooth slightly to help ECC converge across focus blur differences
     const refBlur = scope.track(new cv.Mat());
@@ -281,6 +281,14 @@ export function computeCommonROIFromWarps(
   };
 }
 
+export interface AlignmentFrameInput {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+  fullWidth?: number;
+  fullHeight?: number;
+}
+
 /**
  * Aligns a Focus Stacking sequence sequentially (frame i -> i-1 -> ... -> ref)
  * so even large focus breathing / drift across 20+ frames tracks smoothly!
@@ -288,7 +296,7 @@ export function computeCommonROIFromWarps(
 export async function alignFocusStackFromFrames(
   cv: CV,
   frameCount: number,
-  getRgbaFrame: (index: number) => Promise<{ rgba: Uint8ClampedArray; width: number; height: number }>,
+  getRgbaFrame: (index: number) => Promise<AlignmentFrameInput>,
   model: AlignmentModel,
   onProgress?: (idx: number, total: number) => void
 ): Promise<FocusAlignmentResult> {
@@ -296,23 +304,28 @@ export async function alignFocusStackFromFrames(
   const identity = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
   if (model === 'none' || frameCount <= 1) {
-    const first = await getRgbaFrame(0);
+    const ref = await getRgbaFrame(referenceIndex);
+    const fw = ref.fullWidth ?? ref.width;
+    const fh = ref.fullHeight ?? ref.height;
     return {
       matrices: Array.from({ length: frameCount }, () => new Float64Array(identity)),
-      commonROI: { x: 0, y: 0, width: first.width, height: first.height },
+      commonROI: { x: 0, y: 0, width: fw, height: fh },
       referenceIndex,
     };
   }
 
-  // Register at max 900px so even 60MP takes <100ms per pair
-  const regMaxDim = 900;
-  const grays: Array<{ gray: CV; scale: number; width: number; height: number }> = [];
+  // Register at max 640px so even 60MP takes ~40ms per pair
+  const regMaxDim = 640;
+  const grays: Array<{ gray: CV; totalScale: number; fullW: number; fullH: number }> = [];
 
   try {
     for (let i = 0; i < frameCount; i++) {
       const f = await getRgbaFrame(i);
+      const fw = f.fullWidth ?? f.width;
+      const fh = f.fullHeight ?? f.height;
+      const preScale = f.width / fw;
       const { gray, scale } = makeDownscaledGray(cv, f.rgba, f.width, f.height, regMaxDim);
-      grays.push({ gray, scale, width: f.width, height: f.height });
+      grays.push({ gray, totalScale: preScale * scale, fullW: fw, fullH: fh });
       onProgress?.(i + 1, frameCount * 2);
     }
 
@@ -320,25 +333,22 @@ export async function alignFocusStackFromFrames(
     matrices[referenceIndex] = new Float64Array(identity);
 
     // Chain alignment outward from reference frame so adjacent frames (minimal blur diff) align best!
-    // Downward: referenceIndex - 1 -> 0
     for (let i = referenceIndex - 1; i >= 0; i--) {
       const stepWarp = estimatePairwiseWarp(cv, grays[i + 1].gray, grays[i].gray, model);
-      const fullStep = scaleWarpMatrixToFull(stepWarp, grays[i].scale);
-      // To map ref -> frame i, compose (ref -> i+1) followed by (i+1 -> i): M_{ref->i} = M_{i+1->i} * M_{ref->i+1}
+      const fullStep = scaleWarpMatrixToFull(stepWarp, grays[i].totalScale);
       matrices[i] = mulMat3x3(fullStep, matrices[i + 1]);
       onProgress?.(frameCount + (referenceIndex - i), frameCount * 2);
     }
 
-    // Upward: referenceIndex + 1 -> frameCount - 1
     for (let i = referenceIndex + 1; i < frameCount; i++) {
       const stepWarp = estimatePairwiseWarp(cv, grays[i - 1].gray, grays[i].gray, model);
-      const fullStep = scaleWarpMatrixToFull(stepWarp, grays[i].scale);
+      const fullStep = scaleWarpMatrixToFull(stepWarp, grays[i].totalScale);
       matrices[i] = mulMat3x3(fullStep, matrices[i - 1]);
       onProgress?.(frameCount + i, frameCount * 2);
     }
 
-    const { width, height } = grays[referenceIndex];
-    const commonROI = computeCommonROIFromWarps(width, height, matrices);
+    const { fullW, fullH } = grays[referenceIndex];
+    const commonROI = computeCommonROIFromWarps(fullW, fullH, matrices);
     return { matrices, commonROI, referenceIndex };
   } finally {
     for (const g of grays) {
@@ -436,16 +446,18 @@ export function warpMatToCommonROI(
 export async function alignExposureStackFromFrames(
   cv: CV,
   frameCount: number,
-  getRgbaFrame: (index: number) => Promise<{ rgba: Uint8ClampedArray; width: number; height: number }>,
+  getRgbaFrame: (index: number) => Promise<AlignmentFrameInput>,
   referenceIndex: number,
   enabled: boolean,
   onProgress?: (idx: number, total: number) => void
 ): Promise<ExposureAlignmentResult> {
   if (!enabled || frameCount <= 1) {
-    const first = await getRgbaFrame(0);
+    const ref = await getRgbaFrame(referenceIndex);
+    const fw = ref.fullWidth ?? ref.width;
+    const fh = ref.fullHeight ?? ref.height;
     return {
       shifts: Array.from({ length: frameCount }, () => ({ dx: 0, dy: 0 })),
-      commonROI: { x: 0, y: 0, width: first.width, height: first.height },
+      commonROI: { x: 0, y: 0, width: fw, height: fh },
       referenceIndex,
     };
   }
@@ -453,10 +465,12 @@ export async function alignExposureStackFromFrames(
   const scope = new MatScope();
   try {
     const refFrame = await getRgbaFrame(referenceIndex);
-    const fullW = refFrame.width;
-    const fullH = refFrame.height;
-    const regMaxDim = 1280;
-    const { gray: refGray, scale } = makeDownscaledGray(cv, refFrame.rgba, fullW, fullH, regMaxDim);
+    const fullW = refFrame.fullWidth ?? refFrame.width;
+    const fullH = refFrame.fullHeight ?? refFrame.height;
+    const preScale = refFrame.width / fullW;
+    const regMaxDim = 1024;
+    const { gray: refGray, scale } = makeDownscaledGray(cv, refFrame.rgba, refFrame.width, refFrame.height, regMaxDim);
+    const totalScale = preScale * scale;
     scope.track(refGray);
 
     const mtb = scope.track(new cv.AlignMTB(5, 4, false));
@@ -476,19 +490,16 @@ export async function alignExposureStackFromFrames(
       const f = await getRgbaFrame(i);
       const { gray } = makeDownscaledGray(cv, f.rgba, f.width, f.height, regMaxDim);
       try {
-        // calculateShift(img0, img1) returns shift to move img1 onto img0
         const s = mtb.calculateShift(refGray, gray);
-        let dx = Math.round(s.x / scale);
-        let dy = Math.round(s.y / scale);
+        let dx = Math.round(s.x / totalScale);
+        let dy = Math.round(s.y / totalScale);
 
-        // Reject spurious MTB shifts on heavily clipped/uniform frames (> 8% of frame size)
         if (Math.abs(dx) > fullW * 0.08 || Math.abs(dy) > fullH * 0.08) {
           dx = 0;
           dy = 0;
         }
         shifts[i] = { dx, dy };
 
-        // Valid region of shifted frame i in ref coords is [dx, dx + fullW) x [dy, dy + fullH)
         minX = Math.max(minX, Math.max(0, dx));
         minY = Math.max(minY, Math.max(0, dy));
         maxX = Math.min(maxX, Math.min(fullW, fullW + dx));

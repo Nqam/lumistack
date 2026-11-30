@@ -171,12 +171,12 @@ export function WorkspaceView({
             onDrop={handleDrop}
             onClick={() => galleryInputRef.current?.click()}
           >
-            <ImagePlus size={30} color="#38bdf8" />
+            <ImagePlus size={28} color="var(--accent)" />
             <div>
-              <div style={{ fontWeight: 700, fontSize: '0.98rem' }}>
+              <div style={{ fontWeight: 700, fontSize: '14.5px' }}>
                 Добавить серию фотографий
               </div>
-              <div style={{ fontSize: '0.82rem', color: '#94a3b8', marginTop: 2 }}>
+              <div style={{ fontSize: '12.5px', color: 'var(--muted)', marginTop: 2 }}>
                 Перетащите файлы сюда или выберите несколько кадров (JPEG, HEIC, DNG, ARW, RAF, CR2/3, NEF)
               </div>
             </div>
@@ -231,8 +231,8 @@ export function WorkspaceView({
                           height: '100%',
                           display: 'grid',
                           placeItems: 'center',
-                          fontSize: '0.72rem',
-                          color: item.error ? '#f87171' : '#64748b',
+                          fontSize: '11px',
+                          color: item.error ? 'var(--danger)' : 'var(--muted)',
                           padding: 6,
                           textAlign: 'center',
                         }}
@@ -266,7 +266,7 @@ export function WorkspaceView({
                       </div>
                     )}
                     {item.error && (
-                      <div className="thumb-sub" style={{ color: '#fca5a5' }}>
+                      <div className="thumb-sub" style={{ color: 'var(--danger)' }}>
                         {item.error}
                       </div>
                     )}
@@ -298,7 +298,7 @@ export function WorkspaceView({
                       disabled={processing}
                       aria-label="Удалить кадр"
                     >
-                      <Trash2 size={15} color="#f87171" />
+                      <Trash2 size={15} color="var(--danger)" />
                     </button>
                   </div>
                 </div>
@@ -338,7 +338,7 @@ export function WorkspaceView({
                     </button>
                   ))}
                 </div>
-                <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                <span className="muted small">
                   {focusOptions.algorithm === 'pyramid'
                     ? 'Мультимасштабное Лапласово слияние: максимум микродеталей, волосков и текстур без ореолов.'
                     : 'Пространственно сглаженная карта фокусных плоскостей: чистые переходы на ровных фонах.'}
@@ -412,7 +412,7 @@ export function WorkspaceView({
                     </button>
                   ))}
                 </div>
-                <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                <span className="muted small">
                   {hdrOptions.mode === 'natural'
                     ? 'Mertens Exposure Fusion: реалистичная фотография без пережаренного HDR-эффекта.'
                     : '32-bit Radiance Map + Tone Mapping: глубокое восстановление светов и теней.'}
@@ -524,7 +524,7 @@ export function WorkspaceView({
 
           {processing && progress ? (
             <div className="progress-box">
-              <div className="stats-row" style={{ color: '#e2e8f0' }}>
+              <div className="stats-row" style={{ color: 'var(--text)' }}>
                 <strong>{progress.stage}</strong>
                 <span>{progress.percent}%</span>
               </div>
@@ -532,7 +532,7 @@ export function WorkspaceView({
                 <div className="progress-fill" style={{ width: `${progress.percent}%` }} />
               </div>
               {progress.detail && (
-                <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>{progress.detail}</div>
+                <div className="muted small">{progress.detail}</div>
               )}
               <button type="button" className="btn btn-danger btn-block" onClick={onCancel}>
                 <XCircle size={18} /> Отменить обработку

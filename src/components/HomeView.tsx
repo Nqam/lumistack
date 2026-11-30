@@ -9,9 +9,9 @@ export function HomeView({ onSelectMode }: HomeViewProps) {
   return (
     <div className="main-content">
       <div className="hero-intro">
-        <h2>Мобильная студия стекинга</h2>
+        <h2>Фотостудия стекинга</h2>
         <p>
-          Объединяйте серии Focus Bracketing и Exposure Bracketing в максимальном качестве прямо на устройстве.
+          Объединение Focus Bracketing и Exposure Bracketing (HDR) на устройстве без потери качества.
         </p>
       </div>
 
@@ -21,48 +21,54 @@ export function HomeView({ onSelectMode }: HomeViewProps) {
           className="feature-card"
           onClick={() => onSelectMode('focus')}
         >
-          <div className="feature-icon">
-            <Layers size={26} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div className="feature-icon">
+              <Layers size={22} />
+            </div>
+            <span className="sim-pill">Focus Bracketing</span>
           </div>
           <div>
             <h3>Focus Stacking</h3>
             <p>
-              Автоматическое выравнивание с компенсацией Focus Breathing и мультимасштабное слияние
-              резких участков без ореолов и двоения.
+              Автовыравнивание с компенсацией Focus Breathing и мультимасштабное пирамидальное
+              слияние резких областей без ореолов и двоения.
             </p>
           </div>
-          <div className="feature-meta">
-            <span className="pill pill-accent">Laplacian Pyramid</span>
-            <span className="pill">Карта резкости</span>
-            <span className="pill">ECC + ORB Alignment</span>
+          <div className="card-meta-row">
+            <span className="chip">Laplacian Pyramid</span>
+            <span className="chip">Карта резкости</span>
+            <span className="chip">ECC + ORB</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#38bdf8', fontWeight: 700, fontSize: '0.9rem' }}>
-            Открыть Focus Stacking <ArrowRight size={16} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent)', fontWeight: 600, fontSize: '13.5px' }}>
+            Открыть Focus Stacking <ArrowRight size={15} />
           </div>
         </button>
 
         <button
           type="button"
-          className="feature-card feature-card-hdr"
+          className="feature-card"
           onClick={() => onSelectMode('hdr')}
         >
-          <div className="feature-icon" style={{ background: 'linear-gradient(135deg, #818cf8 0%, #c084fc 100%)' }}>
-            <SunMedium size={26} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div className="feature-icon">
+              <SunMedium size={22} />
+            </div>
+            <span className="sim-pill">HDR / Bracketing</span>
           </div>
           <div>
             <h3>Exposure Bracketing / HDR</h3>
             <p>
               Анализ EXIF, сортировка по EV, выравнивание Ward MTB, подавление движения и
-              естественный или расширенный HDR с 16-bit TIFF.
+              естественный или 32-bit расширенный HDR с 16-bit TIFF.
             </p>
           </div>
-          <div className="feature-meta">
-            <span className="pill pill-accent">Mertens Fusion</span>
-            <span className="pill">32-bit Radiance HDR</span>
-            <span className="pill">16-bit TIFF</span>
+          <div className="card-meta-row">
+            <span className="chip">Mertens Fusion</span>
+            <span className="chip">32-bit Radiance</span>
+            <span className="chip">16-bit TIFF</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#a5b4fc', fontWeight: 700, fontSize: '0.9rem' }}>
-            Открыть HDR Merging <ArrowRight size={16} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent)', fontWeight: 600, fontSize: '13.5px' }}>
+            Открыть HDR Merging <ArrowRight size={15} />
           </div>
         </button>
       </div>
@@ -70,28 +76,27 @@ export function HomeView({ onSelectMode }: HomeViewProps) {
       <div className="panel">
         <div className="panel-header">
           <h4 className="panel-title">Поддерживаемые форматы</h4>
-          <span className="pill">Локально в WASM</span>
+          <span className="sim-pill">Локально в WASM</span>
         </div>
-        <div className="feature-meta">
-          <span className="pill pill-accent">JPEG / JPG</span>
-          <span className="pill pill-accent">PNG</span>
-          <span className="pill pill-accent">HEIC / HEIF</span>
-          <span className="pill">Adobe DNG</span>
-          <span className="pill">Sony ARW</span>
-          <span className="pill">Fujifilm RAF (вкл. X-Trans)</span>
-          <span className="pill">Canon CR2 / CR3</span>
-          <span className="pill">Nikon NEF</span>
-          <span className="pill">Olympus ORF</span>
-          <span className="pill">Panasonic RW2</span>
+        <div className="card-meta-row">
+          <span className="chip active">JPEG / JPG</span>
+          <span className="chip active">PNG</span>
+          <span className="chip active">HEIC / HEIF</span>
+          <span className="chip">Adobe DNG</span>
+          <span className="chip">Sony ARW</span>
+          <span className="chip">Fujifilm RAF (X-Trans)</span>
+          <span className="chip">Canon CR2 / CR3</span>
+          <span className="chip">Nikon NEF</span>
+          <span className="chip">Olympus ORF</span>
+          <span className="chip">Panasonic RW2</span>
         </div>
       </div>
 
       <div className="privacy-banner">
-        <ShieldCheck size={22} style={{ flexShrink: 0, color: '#34d399', marginTop: 2 }} />
+        <ShieldCheck size={20} style={{ flexShrink: 0, color: 'var(--success)', marginTop: 1 }} />
         <div>
-          <strong>100% приватная обработка на устройстве.</strong> Фотографии декодируются и
-          объединяются локально в Web Worker через WebAssembly (OpenCV, FlashRaw, libheif) и никогда не
-          отправляются на сторонние серверы.
+          <strong>100% локальная обработка.</strong> Декодирование и объединение выполняются в Web
+          Worker через WebAssembly (OpenCV, FlashRaw, libheif) прямо на вашем устройстве.
         </div>
       </div>
     </div>

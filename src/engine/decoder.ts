@@ -317,6 +317,10 @@ async function decodeStandardOrHeicToRgba(
       const dCtx = dstCanvas.getContext('2d')!;
       dCtx.drawImage(srcCanvas, 0, 0, w, h);
       const small = dCtx.getImageData(0, 0, w, h);
+      srcCanvas.width = 0;
+      srcCanvas.height = 0;
+      dstCanvas.width = 0;
+      dstCanvas.height = 0;
       return {
         rgba: small.data,
         fullWidth,
@@ -390,6 +394,8 @@ export async function decodeFrame(
         let rgba = new Uint8ClampedArray(decoded.data);
         let width = decoded.width;
         let height = decoded.height;
+        const originalWidth = raw.metadata.width || decoded.width;
+        const originalHeight = raw.metadata.height || decoded.height;
 
         if (options.maxDim && Math.max(width, height) > options.maxDim) {
           const scale = options.maxDim / Math.max(width, height);
@@ -401,6 +407,10 @@ export async function decodeFrame(
           const dstCtx = dstCanvas.getContext('2d')!;
           dstCtx.drawImage(srcCanvas, 0, 0, nw, nh);
           rgba = dstCtx.getImageData(0, 0, nw, nh).data;
+          srcCanvas.width = 0;
+          srcCanvas.height = 0;
+          dstCanvas.width = 0;
+          dstCanvas.height = 0;
           width = nw;
           height = nh;
           floatRgb = undefined;
@@ -409,6 +419,8 @@ export async function decodeFrame(
         return {
           width,
           height,
+          originalWidth,
+          originalHeight,
           rgba,
           bitDepth: 16,
           floatRgb,
@@ -444,6 +456,8 @@ export async function decodeFrame(
   return {
     width: decoded.thumbWidth,
     height: decoded.thumbHeight,
+    originalWidth: decoded.fullWidth,
+    originalHeight: decoded.fullHeight,
     rgba: decoded.rgba,
     bitDepth: 8,
     exif,
