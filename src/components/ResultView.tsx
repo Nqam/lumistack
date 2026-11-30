@@ -9,6 +9,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import {
+  buildOutputBaseName,
   canUseWebShareFiles,
   downloadBlobToFiles,
   exportResultBlob,
@@ -23,6 +24,7 @@ type ViewTab = 'result' | 'split' | 'original' | 'focusmap';
 interface ResultViewProps {
   mode: 'focus' | 'hdr';
   result: StackResult;
+  sourceFileNames: string[];
   onReprocess: () => void;
   onBackToSources: () => void;
 }
@@ -43,7 +45,13 @@ function makeOffscreenBitmapCanvas(
   return c;
 }
 
-export function ResultView({ mode, result, onReprocess, onBackToSources }: ResultViewProps) {
+export function ResultView({
+  mode,
+  result,
+  sourceFileNames,
+  onReprocess,
+  onBackToSources,
+}: ResultViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const cachedCanvases = useRef<{
@@ -69,6 +77,9 @@ export function ResultView({ mode, result, onReprocess, onBackToSources }: Resul
 
   const megapixels = ((result.width * result.height) / 1e6).toFixed(1);
   const hasShare = canUseWebShareFiles();
+  const baseName = buildOutputBaseName(sourceFileNames, mode);
+  const previewExt =
+    exportFormat === 'tiff16' ? '_16bit.tiff' : exportFormat === 'png' ? '.png' : '.jpg';
 
   // Build cached offscreen canvases ONCE per result and clean up on unmount/change
   useEffect(() => {
@@ -139,7 +150,6 @@ export function ResultView({ mode, result, onReprocess, onBackToSources }: Resul
     if (lastExport) return lastExport;
     setExporting(true);
     try {
-      const baseName = mode === 'focus' ? 'lumistack_focus' : 'lumistack_hdr';
       const out = await exportResultBlob({
         width: result.width,
         height: result.height,
@@ -409,6 +419,10 @@ export function ResultView({ mode, result, onReprocess, onBackToSources }: Resul
               />
             </div>
           )}
+
+          <div className="muted small mono" style={{ wordBreak: 'break-all' }}>
+            Файл: {baseName}{previewExt}
+          </div>
 
           {lastExport && (
             <div className="alert alert-info">

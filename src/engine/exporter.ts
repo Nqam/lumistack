@@ -12,6 +12,37 @@ export interface ExportOutput {
   exifNotice: string;
 }
 
+/**
+ * Builds an output filename base from the first/last source photo numbers + mode suffix.
+ * Example: ['DSCF0101.JPG', ..., 'DSCF0110.JPG'] -> 'DSCF0101-0110_focus_stacked'.
+ */
+export function buildOutputBaseName(fileNames: string[], mode: 'focus' | 'hdr'): string {
+  const suffix = mode === 'focus' ? '_focus_stacked' : '_hdr';
+  const sanitize = (s: string) => s.replace(/[\\/:*?"<>|]+/g, '_').trim();
+  const stripExt = (name: string) => {
+    const idx = name.lastIndexOf('.');
+    return idx > 0 ? name.slice(0, idx) : name;
+  };
+
+  if (!fileNames || fileNames.length === 0) {
+    return `lumistack${suffix}`;
+  }
+
+  const firstStem = sanitize(stripExt(fileNames[0]));
+  const lastStem = sanitize(stripExt(fileNames[fileNames.length - 1]));
+
+  if (!firstStem) return `lumistack${suffix}`;
+  if (fileNames.length === 1) return `${firstStem}${suffix}`;
+
+  const m1 = firstStem.match(/^(.*?)(\d+)$/);
+  const m2 = lastStem.match(/^(.*?)(\d+)$/);
+  if (m1 && m2 && m1[1].toLowerCase() === m2[1].toLowerCase() && m1[2] !== m2[2]) {
+    return `${m1[1]}${m1[2]}-${m2[2]}${suffix}`;
+  }
+
+  return `${firstStem}${suffix}`;
+}
+
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunk = 0x8000;

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lumistack-v5';
+const CACHE_NAME = 'lumistack-v6';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg'];
 
 self.addEventListener('install', (event) => {

@@ -178,6 +178,7 @@ async function main() {
     const { runFocusStack } = await vite.ssrLoadModule('/src/engine/focusStack.ts');
     const { runHdrMerge } = await vite.ssrLoadModule('/src/engine/hdrMerge.ts');
     const { encodeTiff16Rgb } = await vite.ssrLoadModule('/src/engine/tiff16.ts');
+    const { buildOutputBaseName } = await vite.ssrLoadModule('/src/engine/exporter.ts');
 
     console.log('=== 1. Focus Stacking Tests (3, 5, 10, 20 frames) ===');
     for (const count of [3, 5, 10, 20]) {
@@ -325,6 +326,25 @@ async function main() {
     const dec = new libheif.HeifDecoder();
     assert.ok(typeof dec.decode === 'function');
     console.log('  [libheif-js] HeifDecoder initialized OK');
+
+    console.log('=== 6. Export Filename Range Builder Verification ===');
+    assert.equal(
+      buildOutputBaseName(['DSCF0101.JPG', 'DSCF0105.JPG', 'DSCF0110.JPG'], 'focus'),
+      'DSCF0101-0110_focus_stacked'
+    );
+    assert.equal(
+      buildOutputBaseName(['IMG_1.jpg', 'IMG_10.jpg'], 'focus'),
+      'IMG_1-10_focus_stacked'
+    );
+    assert.equal(
+      buildOutputBaseName(['DSC00450.ARW', 'DSC00454.ARW'], 'hdr'),
+      'DSC00450-0454_hdr'
+    );
+    assert.equal(
+      buildOutputBaseName(['sceneA.jpg', 'sceneB.jpg'], 'focus'),
+      'sceneA_focus_stacked'
+    );
+    console.log('  [Filename Builder] range & suffix cases OK');
 
     console.log('\nALL ALGORITHMIC & RUNTIME VERIFICATIONS PASSED!');
   } finally {

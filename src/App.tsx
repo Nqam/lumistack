@@ -352,6 +352,7 @@ export function App() {
         <ResultView
           mode={mode}
           result={result}
+          sourceFileNames={currentFrames.filter((f) => !f.error).map((f) => f.file.name)}
           onReprocess={() => {
             setResult(null);
             setTimeout(() => handleRun(), 0);
