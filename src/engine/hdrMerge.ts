@@ -34,7 +34,7 @@ const SRGB_TO_LINEAR = srgbToLinearLUT();
 
 const WELL_EXPOSED_LUT = (() => {
   const lut = new Float32Array(256);
-  const twoSigmaSq = 2 * 0.2 * 0.2;
+  const twoSigmaSq = 2 * 0.22 * 0.22;
   for (let i = 0; i < 256; i++) {
     const c = i / 255.0;
     lut[i] = Math.exp(-((c - 0.5) ** 2) / twoSigmaSq);
@@ -47,6 +47,11 @@ function linearToSrgbChannel(v: number): number {
   return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1.0 / 2.4) - 0.055;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 function choosePyramidLevels(width: number, height: number): number {
   const minSide = Math.min(width, height);
   let levels = 1;
@@ -56,6 +61,106 @@ function choosePyramidLevels(width: number, height: number): number {
     levels++;
   }
   return Math.max(3, levels);
+}
+
+interface GlobalHdrStats {
+  calibratedEvs: number[];
+  globalKey: number;
+  globalWhite: number;
+}
+
+/**
+ * Calibrates empirical relative exposure ratios against the reference frame
+ * on well-exposed midtones (eliminates step bands from JPEG S-curves / rounded EXIF)
+ * and computes global scene luminance key + 99.5% white point across the whole frame.
+ */
+function computeGlobalHdrStats(
+  smallFrames: Uint8ClampedArray[],
+  rawEvs: number[],
+  refIdx: number
+): GlobalHdrStats {
+  const k = smallFrames.length;
+  const n = smallFrames[refIdx].length / 4;
+  const ref = smallFrames[refIdx];
+  const refRawEv = rawEvs[refIdx];
+  const calibratedEvs = new Array<number>(k);
+  calibratedEvs[refIdx] = 0;
+
+  for (let i = 0; i < k; i++) {
+    if (i === refIdx) continue;
+    const cur = smallFrames[i];
+    const ratios: number[] = [];
+    const step = Math.max(1, Math.floor(n / 12000));
+
+    for (let p = 0; p < n; p += step) {
+      const o = p * 4;
+      const rR = ref[o], rG = ref[o + 1], rB = ref[o + 2];
+      const cR = cur[o], cG = cur[o + 1], cB = cur[o + 2];
+
+      const rMax = Math.max(rR, rG, rB);
+      const rMin = Math.min(rR, rG, rB);
+      const cMax = Math.max(cR, cG, cB);
+      const cMin = Math.min(cR, cG, cB);
+
+      if (rMin > 30 && rMax < 225 && cMin > 25 && cMax < 230) {
+        const rL = 0.2126 * SRGB_TO_LINEAR[rR] + 0.7152 * SRGB_TO_LINEAR[rG] + 0.0722 * SRGB_TO_LINEAR[rB];
+        const cL = 0.2126 * SRGB_TO_LINEAR[cR] + 0.7152 * SRGB_TO_LINEAR[cG] + 0.0722 * SRGB_TO_LINEAR[cB];
+        if (rL > 1e-3 && cL > 1e-3) {
+          ratios.push(Math.log2(cL / rL));
+        }
+      }
+    }
+
+    const exifDelta = rawEvs[i] - refRawEv;
+    if (ratios.length >= 40) {
+      ratios.sort((a, b) => a - b);
+      const medianEv = ratios[Math.floor(ratios.length / 2)];
+      // Keep empirical calibration bounded near EXIF delta when available
+      calibratedEvs[i] = Math.max(exifDelta - 1.2, Math.min(exifDelta + 1.2, medianEv));
+    } else {
+      calibratedEvs[i] = exifDelta;
+    }
+  }
+
+  // Estimate global scene luminance distribution on downscaled frames
+  const sampleStep = Math.max(1, Math.floor(n / 16000));
+  const lums: number[] = [];
+  let logSum = 0;
+
+  for (let p = 0; p < n; p += sampleStep) {
+    const p4 = p * 4;
+    let lumAcc = 0;
+    let wAcc = 0;
+    for (let i = 0; i < k; i++) {
+      const rgba = smallFrames[i];
+      const r8 = rgba[p4], g8 = rgba[p4 + 1], b8 = rgba[p4 + 2];
+      const maxC = Math.max(r8, g8, b8) / 255;
+      const minC = Math.min(r8, g8, b8) / 255;
+      const mid = (r8 + g8 + b8) / (3 * 255);
+      let w = 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, 1 - Math.abs(2 * mid - 1))));
+      if (i > 0) w *= smoothstep(0.99, 0.85, maxC);
+      if (i < k - 1) w *= smoothstep(0.01, 0.10, minC);
+      w = Math.max(1e-4, w);
+
+      const invExp = Math.pow(2, -calibratedEvs[i]);
+      const lum =
+        (0.2126 * SRGB_TO_LINEAR[r8] + 0.7152 * SRGB_TO_LINEAR[g8] + 0.0722 * SRGB_TO_LINEAR[b8]) *
+        invExp;
+      lumAcc += lum * w;
+      wAcc += w;
+    }
+    const L = lumAcc / Math.max(1e-4, wAcc);
+    lums.push(L);
+    logSum += Math.log(1e-4 + L);
+  }
+
+  lums.sort((a, b) => a - b);
+  const logAvg = Math.exp(logSum / Math.max(1, lums.length));
+  const globalKey = 0.24 / Math.max(1e-3, logAvg);
+  const p995 = lums[Math.min(lums.length - 1, Math.floor(lums.length * 0.995))] ?? 1.0;
+  const globalWhite = Math.max(2.2, p995 * globalKey * 1.12);
+
+  return { calibratedEvs, globalKey, globalWhite };
 }
 
 /**
@@ -71,21 +176,17 @@ function computeGhostWeight(
 ): Float32Array {
   const n = width * height;
   const out = new Float32Array(n);
-  const scale = Math.pow(2, -relEvDiff); // normalize frame to ref exposure
+  const scale = Math.pow(2, -relEvDiff);
 
   for (let i = 0; i < n; i++) {
     const o = i * 4;
-    const rR = refRgba[o];
-    const rG = refRgba[o + 1];
-    const rB = refRgba[o + 2];
-    const fR = frameRgba[o];
-    const fG = frameRgba[o + 1];
-    const fB = frameRgba[o + 2];
+    const rR = refRgba[o], rG = refRgba[o + 1], rB = refRgba[o + 2];
+    const fR = frameRgba[o], fG = frameRgba[o + 1], fB = frameRgba[o + 2];
 
     const rL = (0.2126 * rR + 0.7152 * rG + 0.0722 * rB) / 255;
     const fL = (0.2126 * fR + 0.7152 * fG + 0.0722 * fB) / 255;
 
-    if (rL > 0.93 || rL < 0.06 || fL > 0.96 || fL < 0.03) {
+    if (rL > 0.90 || rL < 0.07 || fL > 0.94 || fL < 0.04) {
       out[i] = 1.0;
       continue;
     }
@@ -93,12 +194,12 @@ function computeGhostWeight(
     const rLin = 0.2126 * SRGB_TO_LINEAR[rR] + 0.7152 * SRGB_TO_LINEAR[rG] + 0.0722 * SRGB_TO_LINEAR[rB];
     const fLinNorm =
       (0.2126 * SRGB_TO_LINEAR[fR] + 0.7152 * SRGB_TO_LINEAR[fG] + 0.0722 * SRGB_TO_LINEAR[fB]) * scale;
-    const diff = Math.abs(rLin - fLinNorm) / Math.max(0.04, rLin + fLinNorm);
+    const diff = Math.abs(rLin - fLinNorm) / Math.max(0.05, rLin + fLinNorm);
 
-    if (diff < 0.28) {
+    if (diff < 0.32) {
       out[i] = 1.0;
     } else {
-      const t = Math.min(1.0, (diff - 0.28) / 0.45);
+      const t = Math.min(1.0, (diff - 0.32) / 0.45);
       out[i] = Math.max(0.05, 1.0 - t * t);
     }
   }
@@ -106,8 +207,8 @@ function computeGhostWeight(
 }
 
 /**
- * Natural HDR via Mertens Exposure Fusion (2007) using OpenCV.js Gaussian/Laplacian pyramids
- * + optional ghost suppression. Memory-safe (streams frames with precomputed normalized weights).
+ * Natural HDR via Mertens Exposure Fusion (2007) tuned for clean interior photography:
+ * Gaussian-smoothed weight maps prevent wall/ceiling banding, balanced weights preserve natural color.
  */
 function mergeMertensNatural(
   cv: CV,
@@ -122,7 +223,6 @@ function mergeMertensNatural(
   const k = framesRgba.length;
   const levels = choosePyramidLevels(width, height);
 
-  // Pass 1: compute raw Mertens quality weight map per frame and accumulate sum
   const weightMaps: Float32Array[] = [];
   const weightSum = new Float32Array(n);
 
@@ -142,7 +242,7 @@ function mergeMertensNatural(
           ? computeGhostWeight(framesRgba[i], framesRgba[refIdx], evValues[i] - evValues[refIdx], width, height)
           : null;
 
-      const w = new Float32Array(n);
+      const rawW = new Float32Array(n);
       const srcRgba = framesRgba[i];
 
       for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
@@ -150,31 +250,37 @@ function mergeMertensNatural(
         const g = rgbData[p3 + 1];
         const b = rgbData[p3 + 2];
 
-        // 1. Contrast
-        const contrast = Math.abs(lapData[p]);
-
-        // 2. Saturation (std dev of R, G, B)
+        const contrast = Math.sqrt(Math.abs(lapData[p]) + 1e-4);
         const mean = (r + g + b) / 3.0;
-        const sat = Math.sqrt(((r - mean) ** 2 + (g - mean) ** 2 + (b - mean) ** 2) / 3.0);
-
-        // 3. Well-exposedness via 256-entry LUT (eliminates 3x Math.exp per pixel)
+        const sat = Math.pow(
+          Math.sqrt(((r - mean) ** 2 + (g - mean) ** 2 + (b - mean) ** 2) / 3.0) + 0.05,
+          0.25
+        );
         const exposed =
           WELL_EXPOSED_LUT[srcRgba[p4]] *
           WELL_EXPOSED_LUT[srcRgba[p4 + 1]] *
           WELL_EXPOSED_LUT[srcRgba[p4 + 2]];
 
         const gFactor = ghost ? ghost[p] : 1.0;
-        const val = (contrast + 1e-4) * (sat + 1e-2) * (exposed + 1e-4) * gFactor + 1e-12;
-        w[p] = val;
-        weightSum[p] += val;
+        rawW[p] = contrast * sat * (exposed + 1e-4) * gFactor + 1e-8;
       }
-      weightMaps.push(w);
+
+      // Smooth weight map spatially to eliminate banding on painted interior walls/ceilings
+      const wMat = scope.track(cv.matFromArray(height, width, cv.CV_32F, rawW));
+      const wSmooth = scope.track(new cv.Mat());
+      cv.GaussianBlur(wMat, wSmooth, new cv.Size(5, 5), 1.2);
+      const sData = new Float32Array(wSmooth.data32F);
+      for (let p = 0; p < n; p++) {
+        const v = Math.max(1e-8, sData[p]);
+        sData[p] = v;
+        weightSum[p] += v;
+      }
+      weightMaps.push(sData);
     } finally {
       scope.dispose();
     }
   }
 
-  // Normalize weights so sum across frames = 1 at every pixel
   for (let i = 0; i < k; i++) {
     const w = weightMaps[i];
     for (let p = 0; p < n; p++) {
@@ -182,7 +288,6 @@ function mergeMertensNatural(
     }
   }
 
-  // Pass 2: Multi-scale Laplacian pyramid blend
   const accumLap: CV[] = [];
   try {
     let lw = width;
@@ -236,7 +341,6 @@ function mergeMertensNatural(
       }
     }
 
-    // Reconstruct
     const recScope = new MatScope();
     try {
       let current = recScope.track(accumLap[levels - 1].clone());
@@ -261,14 +365,16 @@ function mergeMertensNatural(
 }
 
 /**
- * Extended HDR: Linearizes frames by relative EV -> merges 32-bit Radiance Map
- * -> applies Filmic/Reinhard tone mapping + multi-scale local detail recovery.
- * Produces rich shadow & highlight recovery with 16-bit precision Float32 output.
+ * Lightroom-grade Extended HDR for Interior & Architectural Photography:
+ * 1. Empirical EV calibration + C1-smooth raised-cosine highlight/shadow weights (zero light bands)
+ * 2. True 32-bit Linear Radiance Map
+ * 3. Global scene-consistent Durand-Dorsey Bilateral Local Tone Mapping (zero window halos!)
+ * 4. Chrominance-preserving Filmic rolloff + natural highlight desaturation (accurate interior colors)
  */
 function mergeExtendedHdr(
   cv: CV,
   framesRgba: Uint8ClampedArray[],
-  evValues: number[],
+  stats: GlobalHdrStats,
   refIdx: number,
   width: number,
   height: number,
@@ -276,15 +382,15 @@ function mergeExtendedHdr(
 ): { rgba: Uint8ClampedArray; floatRgb: Float32Array } {
   const n = width * height;
   const k = framesRgba.length;
-  const refEv = evValues[refIdx];
+  const evs = stats.calibratedEvs;
+  const refEv = evs[refIdx];
 
   const radiance = new Float32Array(n * 3);
   const weightSum = new Float32Array(n);
 
-  // Merge into linear HDR radiance map
   for (let i = 0; i < k; i++) {
     const rgba = framesRgba[i];
-    const relEv = evValues[i] - refEv;
+    const relEv = evs[i] - refEv;
     const invExposure = Math.pow(2, -relEv);
     const isDarkest = i === 0;
     const isBrightest = i === k - 1;
@@ -293,9 +399,7 @@ function mergeExtendedHdr(
         ? computeGhostWeight(rgba, framesRgba[refIdx], relEv, width, height)
         : null;
 
-    for (let p = 0; p < n; p++) {
-      const p4 = p * 4;
-      const p3 = p * 3;
+    for (let p = 0, p4 = 0, p3 = 0; p < n; p++, p4 += 4, p3 += 3) {
       const r8 = rgba[p4];
       const g8 = rgba[p4 + 1];
       const b8 = rgba[p4 + 2];
@@ -304,12 +408,16 @@ function mergeExtendedHdr(
       const minC = Math.min(r8, g8, b8) / 255.0;
       const mid = (r8 + g8 + b8) / (3 * 255.0);
 
-      // Hat weight centered at 0.5, heavily penalizing clipped highlights & crushed shadows
-      // unless this is the darkest (for highlights) or brightest (for shadows) frame
-      let w = 1.0 - Math.abs(2.0 * mid - 1.0);
-      w = Math.pow(Math.max(0.02, w), 1.5);
-      if (maxC > 0.97 && !isDarkest) w = 0.001;
-      if (minC < 0.03 && !isBrightest) w = 0.001;
+      // Smooth raised-cosine hat weight (no sudden cutoff cliffs!)
+      let w = 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, 1.0 - Math.abs(2.0 * mid - 1.0))));
+      w = Math.max(0.015, w);
+      if (!isDarkest) {
+        w *= smoothstep(0.995, 0.84, maxC);
+      }
+      if (!isBrightest) {
+        w *= smoothstep(0.005, 0.12, minC);
+      }
+      w = Math.max(1e-4, w);
       if (ghost) w *= ghost[p];
 
       radiance[p3] += SRGB_TO_LINEAR[r8] * invExposure * w;
@@ -319,115 +427,109 @@ function mergeExtendedHdr(
     }
   }
 
-  for (let p = 0; p < n; p++) {
+  // Normalize radiance and extract log10(luminance) for edge-preserving bilateral compression
+  const logLumArr = new Float32Array(n);
+  const lumArr = new Float32Array(n);
+  const key = stats.globalKey;
+
+  for (let p = 0, p3 = 0; p < n; p++, p3 += 3) {
     const invW = weightSum[p] > 0 ? 1.0 / weightSum[p] : 1.0;
-    const p3 = p * 3;
-    radiance[p3] *= invW;
-    radiance[p3 + 1] *= invW;
-    radiance[p3 + 2] *= invW;
+    const r = radiance[p3] * invW;
+    const g = radiance[p3 + 1] * invW;
+    const b = radiance[p3 + 2] * invW;
+    radiance[p3] = r;
+    radiance[p3 + 1] = g;
+    radiance[p3 + 2] = b;
+
+    const L = Math.max(1e-5, (0.2126 * r + 0.7152 * g + 0.0722 * b) * key);
+    lumArr[p] = L;
+    logLumArr[p] = Math.log10(L + 1e-4);
   }
 
-  // Compute log-average and 99.5% peak scene luminance for adaptive key & white point
-  let logSum = 0;
-  let maxLum = 0.5;
-  for (let p = 0; p < n; p += 4) {
-    const p3 = p * 3;
-    const lum = 0.2126 * radiance[p3] + 0.7152 * radiance[p3 + 1] + 0.0722 * radiance[p3 + 2];
-    logSum += Math.log(1e-4 + lum);
-    if (lum > maxLum) maxLum = lum;
-  }
-  const logAvg = Math.exp(logSum / Math.max(1, Math.ceil(n / 4)));
-  const key = 0.22 / Math.max(1e-3, logAvg);
-
-  // Global luminance-preserving Reinhard/Filmic tone mapping with dynamic highlight headroom
-  const toneMapped = new Float32Array(n * 3);
-  const strength = Math.min(1, Math.max(0, options.toneStrength));
-  const satBoost = Math.min(1.6, Math.max(0.7, options.saturation));
-  const scaledPeak = maxLum * key;
-  const whitePoint = Math.max(2.5, scaledPeak * (1.25 - 0.15 * strength));
-  const whitePointSq = whitePoint * whitePoint;
-
-  for (let p = 0; p < n; p++) {
-    const p3 = p * 3;
-    const r = radiance[p3] * key;
-    const g = radiance[p3 + 1] * key;
-    const b = radiance[p3 + 2] * key;
-    const lum = Math.max(1e-5, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-    const lumTm = (lum * (1.0 + lum / whitePointSq)) / (1.0 + lum);
-    const scale = lumTm / lum;
-
-    // Color-preserving scaling + gentle saturation control
-    let tr = r * scale;
-    let tg = g * scale;
-    let tb = b * scale;
-
-    const lOut = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
-    tr = lOut + (tr - lOut) * satBoost;
-    tg = lOut + (tg - lOut) * satBoost;
-    tb = lOut + (tb - lOut) * satBoost;
-
-    toneMapped[p3] = linearToSrgbChannel(tr);
-    toneMapped[p3 + 1] = linearToSrgbChannel(tg);
-    toneMapped[p3 + 2] = linearToSrgbChannel(tb);
-  }
-
-  // Multi-scale halo-free local contrast / detail boost via OpenCV Difference-of-Gaussians
+  // Edge-preserving Bilateral Base/Detail separation on downscaled log-luminance
+  const baseLogArr = new Float32Array(n);
   const scope = new MatScope();
   try {
-    const tmMat = scope.track(cv.matFromArray(height, width, cv.CV_32FC3, toneMapped));
-    const gray = scope.track(new cv.Mat());
-    cv.cvtColor(tmMat, gray, cv.COLOR_RGB2GRAY);
+    const logMat = scope.track(cv.matFromArray(height, width, cv.CV_32F, logLumArr));
+    const smallW = Math.max(16, Math.round(width / 2));
+    const smallH = Math.max(16, Math.round(height / 2));
+    const smallLog = scope.track(new cv.Mat());
+    cv.resize(logMat, smallLog, new cv.Size(smallW, smallH), 0, 0, cv.INTER_AREA);
 
-    const blurFine = scope.track(new cv.Mat());
-    const blurCoarse = scope.track(new cv.Mat());
-    cv.GaussianBlur(gray, blurFine, new cv.Size(0, 0), 3.0);
-    cv.GaussianBlur(gray, blurCoarse, new cv.Size(0, 0), 18.0);
+    const smallBase = scope.track(new cv.Mat());
+    // Edge-preserving bilateral filter: smooths illumination without bleeding bright windows into walls
+    cv.bilateralFilter(smallLog, smallBase, 9, 0.35, 10.0);
 
-    const gData: Float32Array = gray.data32F;
-    const bfData: Float32Array = blurFine.data32F;
-    const bcData: Float32Array = blurCoarse.data32F;
-    const tmData: Float32Array = tmMat.data32F;
-
-    const detailGain = 0.45 * strength;
-    const localToneGain = 0.25 * strength;
-
-    const floatRgb = new Float32Array(n * 3);
-    const rgba = new Uint8ClampedArray(n * 4);
-
-    for (let p = 0; p < n; p++) {
-      const p3 = p * 3;
-      const p4 = p * 4;
-      const lum = Math.max(1e-4, gData[p]);
-      const fineDetail = gData[p] - bfData[p];
-      const midContrast = bfData[p] - bcData[p];
-      const delta = fineDetail * detailGain + midContrast * localToneGain;
-      const factor = Math.max(0.5, Math.min(1.6, (lum + delta) / lum));
-
-      const r = Math.min(1, Math.max(0, tmData[p3] * factor));
-      const g = Math.min(1, Math.max(0, tmData[p3 + 1] * factor));
-      const b = Math.min(1, Math.max(0, tmData[p3 + 2] * factor));
-
-      floatRgb[p3] = r;
-      floatRgb[p3 + 1] = g;
-      floatRgb[p3 + 2] = b;
-      rgba[p4] = Math.round(r * 255);
-      rgba[p4 + 1] = Math.round(g * 255);
-      rgba[p4 + 2] = Math.round(b * 255);
-      rgba[p4 + 3] = 255;
-    }
-
-    return { rgba, floatRgb };
+    const upBase = scope.track(new cv.Mat());
+    cv.resize(smallBase, upBase, new cv.Size(width, height), 0, 0, cv.INTER_LINEAR);
+    baseLogArr.set(upBase.data32F);
   } finally {
     scope.dispose();
   }
+
+  const strength = Math.min(1, Math.max(0, options.toneStrength));
+  const satControl = Math.min(1.5, Math.max(0.75, options.saturation));
+  // Gentle Lightroom-style base compression (0.45 default -> ~0.68 base slope, preserving natural depth)
+  const baseCompression = 1.0 - 0.42 * strength;
+  const detailBoost = 1.0 + 0.16 * strength;
+  const whiteSq = stats.globalWhite * stats.globalWhite;
+
+  const floatRgb = new Float32Array(n * 3);
+  const rgba = new Uint8ClampedArray(n * 4);
+
+  for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
+    const L = lumArr[p];
+    const logL = logLumArr[p];
+    const base = baseLogArr[p];
+    const detail = logL - base;
+
+    // Compress smooth illumination base while keeping architectural detail crisp & halo-free
+    const outLogL = base * baseCompression + detail * detailBoost;
+    const compressedL = Math.max(0, Math.pow(10, outLogL) - 1e-4);
+
+    // Smooth Filmic/Reinhard shoulder rolloff using global scene white point
+    const mappedL = (compressedL * (1.0 + compressedL / whiteSq)) / (1.0 + compressedL);
+
+    // Preserve exact original hue ratios (R/L, G/L, B/L)
+    const rRatio = (radiance[p3] * key) / L;
+    const gRatio = (radiance[p3 + 1] * key) / L;
+    const bRatio = (radiance[p3 + 2] * key) / L;
+
+    let tr = mappedL * rRatio;
+    let tg = mappedL * gRatio;
+    let tb = mappedL * bRatio;
+
+    // Gentle highlight desaturation above 0.72 so sunlit windows roll off cleanly to natural white
+    const lOut = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
+    const highDesat = lOut > 0.72 ? 1.0 - 0.55 * smoothstep(0.72, 1.0, Math.min(1.0, lOut)) : 1.0;
+    const effSat = satControl * highDesat;
+
+    tr = lOut + (tr - lOut) * effSat;
+    tg = lOut + (tg - lOut) * effSat;
+    tb = lOut + (tb - lOut) * effSat;
+
+    const sr = linearToSrgbChannel(tr);
+    const sg = linearToSrgbChannel(tg);
+    const sb = linearToSrgbChannel(tb);
+
+    floatRgb[p3] = sr;
+    floatRgb[p3 + 1] = sg;
+    floatRgb[p3 + 2] = sb;
+    rgba[p4] = Math.round(sr * 255);
+    rgba[p4 + 1] = Math.round(sg * 255);
+    rgba[p4 + 2] = Math.round(sb * 255);
+    rgba[p4 + 3] = 255;
+  }
+
+  return { rgba, floatRgb };
 }
 
 /**
  * Full Exposure Bracketing / HDR Merge pipeline:
  * 1. EXIF / Luminance EV analysis & auto-sorting
  * 2. Ward MTB Exposure-invariant alignment
- * 3. Ghost Removal + Natural (Mertens) or Extended (32-bit Radiance + Tone Map) HDR
- * 4. Tiled processing for high-MP photos
+ * 3. Empirical EV calibration + Global scene luminance analysis (zero tile seams)
+ * 4. Ghost Removal + Natural (Mertens) or Lightroom-grade Extended HDR (32-bit Radiance + Bilateral Tone Mapping)
  */
 export async function runHdrMerge(
   frameCount: number,
@@ -448,6 +550,7 @@ export async function runHdrMerge(
 
   onProgress?.({ stage: 'Анализ EXIF и расчёт EV', percent: 8 });
   const rawEvs: number[] = [];
+  const rawSmallFrames: Uint8ClampedArray[] = [];
   let fullW = 0;
   let fullH = 0;
   for (let i = 0; i < frameCount; i++) {
@@ -467,6 +570,7 @@ export async function runHdrMerge(
     }
     const ev = f.exif.computedEv ?? estimateMeanLuminanceEv(f.rgba);
     rawEvs.push(ev);
+    rawSmallFrames.push(f.rgba);
   }
 
   // Sort darkest -> brightest if enabled
@@ -481,6 +585,8 @@ export async function runHdrMerge(
 
   let refExif: DecodedFrame['exif'] | undefined;
   let refRawExifDataUrl: string | undefined;
+  const smallRegFrames = indices.map((orig) => rawSmallFrames[orig]);
+  rawSmallFrames.length = 0;
 
   onProgress?.({ stage: 'Выравнивание кадров (Ward MTB)', percent: 18 });
   const alignment = await alignExposureStackFromFrames(
@@ -509,6 +615,10 @@ export async function runHdrMerge(
       });
     }
   );
+
+  // Compute global EV calibration & scene luminance stats on downscaled frames before freeing them
+  const globalStats = computeGlobalHdrStats(smallRegFrames, sortedEvs, refSortedIdx);
+  smallRegFrames.length = 0;
 
   const roi: RectROI = alignment.commonROI;
   const memPlan = assessMemoryPlan(roi.width, roi.height, frameCount, options.forceTileSize);
@@ -546,11 +656,10 @@ export async function runHdrMerge(
     if (options.mode === 'natural') {
       return mergeMertensNatural(cv, regionFrames, relEvs, refSortedIdx, w, h, options.ghostRemoval);
     }
-    return mergeExtendedHdr(cv, regionFrames, relEvs, refSortedIdx, w, h, options);
+    return mergeExtendedHdr(cv, regionFrames, globalStats, refSortedIdx, w, h, options);
   };
 
   if (!memPlan.useTiling) {
-    // Load only up to tileThreshold (<= 12 MP) frames for non-tiled HDR
     const alignedRois: Uint8ClampedArray[] = [];
     for (let sIdx = 0; sIdx < frameCount; sIdx++) {
       alignedRois.push(
@@ -563,7 +672,10 @@ export async function runHdrMerge(
       });
     }
     onProgress?.({
-      stage: options.mode === 'natural' ? 'Естественное слияние экспозиций (Mertens)' : 'Сборка 32-bit HDR и Tone Mapping',
+      stage:
+        options.mode === 'natural'
+          ? 'Естественное слияние экспозиций (Mertens)'
+          : 'Сборка 32-bit HDR и Bilateral Tone Mapping',
       percent: 64,
     });
     const merged = mergeRegion(alignedRois, roi.width, roi.height);

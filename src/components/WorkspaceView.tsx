@@ -414,8 +414,8 @@ export function WorkspaceView({
                 </div>
                 <span className="muted small">
                   {hdrOptions.mode === 'natural'
-                    ? 'Mertens Exposure Fusion: реалистичная фотография без пережаренного HDR-эффекта.'
-                    : '32-bit Radiance Map + Tone Mapping: глубокое восстановление светов и теней.'}
+                    ? 'Mertens Exposure Fusion: мягкое бестональное слияние кадров без пережаренного HDR.'
+                    : 'Аналог Lightroom HDR: 32-bit линейная сборка + Bilateral Tone Mapping для интерьеров без ореолов и полос.'}
                 </span>
               </div>
 

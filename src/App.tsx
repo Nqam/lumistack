@@ -69,12 +69,12 @@ export function App() {
   });
 
   const [hdrOptions, setHdrOptions] = useState<HdrMergeOptions>({
-    mode: 'natural',
+    mode: 'extended',
     autoSortByEv: true,
     align: true,
     ghostRemoval: true,
-    toneStrength: 0.65,
-    saturation: 1.1,
+    toneStrength: 0.45,
+    saturation: 1.0,
     quality: 'full',
   });
 

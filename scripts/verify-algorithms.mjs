@@ -304,6 +304,31 @@ async function main() {
     assert.ok(tenRes.width > bigW * 0.85 && tenRes.height > bigH * 0.85);
     console.log(`  [10-frame Tiled Streaming] output=${tenRes.width}x${tenRes.height} (${tenRes.elapsedMs}ms) OK`);
 
+    // Tiled Extended HDR (interior scene: dark walls + bright window) seam consistency test
+    const hdrTileFrames = makeHdrDataset([-2, 0, 2], 420, 320);
+    const hdrNonTiled = await runHdrMerge(
+      3,
+      async (i) => hdrTileFrames[i],
+      { mode: 'extended', autoSortByEv: true, align: false, ghostRemoval: true, toneStrength: 0.45, saturation: 1.0, quality: 'full' }
+    );
+    const hdrTiled = await runHdrMerge(
+      3,
+      async (i) => hdrTileFrames[i],
+      { mode: 'extended', autoSortByEv: true, align: false, ghostRemoval: true, toneStrength: 0.45, saturation: 1.0, quality: 'full', forceTileSize: 180 }
+    );
+    let hdrBoundaryDiff = 0;
+    let hdrBoundaryCount = 0;
+    for (let y = 10; y < 310; y++) {
+      for (let x = 176; x <= 184; x++) {
+        const o = (y * 420 + x) * 4;
+        hdrBoundaryDiff += Math.abs(hdrTiled.rgba[o] - hdrNonTiled.rgba[o]);
+        hdrBoundaryCount++;
+      }
+    }
+    const hdrBoundaryMae = hdrBoundaryDiff / hdrBoundaryCount;
+    console.log(`  [Tiled Extended HDR vs Non-Tiled] boundaryMAE=${hdrBoundaryMae.toFixed(2)} / 255`);
+    assert.ok(hdrBoundaryMae < 4.0, `Tiled HDR boundary MAE too high: ${hdrBoundaryMae}`);
+
     console.log('=== 4. 16-bit TIFF Encoder Verification ===');
     const fRgb = new Float32Array([0.0, 0.5, 1.0, 0.25, 0.75, 0.125]);
     const tiffBytes = encodeTiff16Rgb(2, 1, fRgb);
