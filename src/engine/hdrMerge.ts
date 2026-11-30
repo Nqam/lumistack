@@ -10,10 +10,8 @@ import { alignExposureStackFromFrames, shiftMatToCommonROI } from './alignment';
 import { estimateMeanLuminanceEv } from './decoder';
 import {
   assessMemoryPlan,
-  blendTileIntoOutput,
   buildTileGrid,
-  extractRgbaTile,
-  finalizeTiledAccumulators,
+  runStreamingTiledFusion,
 } from './memory';
 import type {
   DecodedFrame,
@@ -433,24 +431,21 @@ export async function runHdrMerge(
   const cv = await getOpenCV();
 
   const maxDim = options.quality === 'preview' ? options.previewMaxDim ?? 1600 : undefined;
-  const decodedCache = new Map<number, DecodedFrame>();
-
-  const loadFrame = async (origIdx: number): Promise<DecodedFrame> => {
-    const existing = decodedCache.get(origIdx);
-    if (existing) return existing;
-    const f = await getDecodedFrame(origIdx, maxDim);
-    if (decodedCache.size >= 4) {
-      const oldest = decodedCache.keys().next().value;
-      if (oldest !== undefined) decodedCache.delete(oldest);
-    }
-    decodedCache.set(origIdx, f);
-    return f;
-  };
 
   onProgress?.({ stage: 'Анализ EXIF и расчёт EV', percent: 8 });
   const rawEvs: number[] = [];
+  let fullW = 0;
+  let fullH = 0;
   for (let i = 0; i < frameCount; i++) {
-    const f = await loadFrame(i);
+    const f = await getDecodedFrame(i, maxDim);
+    if (fullW === 0) {
+      fullW = f.width;
+      fullH = f.height;
+    } else if (f.width !== fullW || f.height !== fullH) {
+      throw new Error(
+        `Кадр #${i + 1} имеет разрешение ${f.width}×${f.height}, отличное от ${fullW}×${fullH}.`
+      );
+    }
     const ev = f.exif.computedEv ?? estimateMeanLuminanceEv(f.rgba);
     rawEvs.push(ev);
   }
@@ -465,12 +460,19 @@ export async function runHdrMerge(
   const relEvs = sortedEvs.map((v) => Number((v - medianEv).toFixed(2)));
   const refSortedIdx = Math.floor(indices.length / 2);
 
+  let refExif: DecodedFrame['exif'] | undefined;
+  let refRawExifDataUrl: string | undefined;
+
   onProgress?.({ stage: 'Выравнивание кадров (Ward MTB)', percent: 18 });
   const alignment = await alignExposureStackFromFrames(
     cv,
     frameCount,
     async (sortedPos) => {
-      const f = await loadFrame(indices[sortedPos]);
+      const f = await getDecodedFrame(indices[sortedPos], maxDim);
+      if (sortedPos === refSortedIdx) {
+        refExif = f.exif;
+        refRawExifDataUrl = f.rawExifDataUrl;
+      }
       return { rgba: f.rgba, width: f.width, height: f.height };
     },
     refSortedIdx,
@@ -484,42 +486,32 @@ export async function runHdrMerge(
     }
   );
 
-  const refFrame = await loadFrame(indices[refSortedIdx]);
-  const fullW = refFrame.width;
-  const fullH = refFrame.height;
   const roi: RectROI = alignment.commonROI;
-
   const memPlan = assessMemoryPlan(roi.width, roi.height, frameCount, options.forceTileSize);
   if (memPlan.warning) {
     onProgress?.({ stage: 'Контроль памяти', percent: 41, detail: memPlan.warning });
   }
 
-  const alignedRois: Uint8ClampedArray[] = [];
-  for (let sIdx = 0; sIdx < frameCount; sIdx++) {
-    const f = await loadFrame(indices[sIdx]);
-    if (f.width !== fullW || f.height !== fullH) {
-      throw new Error(
-        `Кадр #${indices[sIdx] + 1} имеет разрешение ${f.width}×${f.height}, отличное от ${fullW}×${fullH}.`
-      );
-    }
+  let referenceRgba: Uint8ClampedArray | null = null;
+  const getAlignedRoiFrame = async (sIdx: number): Promise<Uint8ClampedArray> => {
+    const f = await getDecodedFrame(indices[sIdx], maxDim);
     const scope = new MatScope();
     try {
       const mat4 = scope.track(cv.matFromArray(f.height, f.width, cv.CV_8UC4, f.rgba));
       const { dx, dy } = alignment.shifts[sIdx];
       const shifted = scope.track(shiftMatToCommonROI(cv, mat4, dx, dy, fullW, fullH, roi));
-      alignedRois.push(new Uint8ClampedArray(shifted.data));
+      const buf = new Uint8ClampedArray(shifted.data);
+      if (sIdx === refSortedIdx && !referenceRgba) {
+        referenceRgba = new Uint8ClampedArray(buf);
+      }
+      return buf;
     } finally {
       scope.dispose();
     }
-    onProgress?.({
-      stage: 'Подготовка выровненных экспозиций',
-      percent: 42 + Math.round(((sIdx + 1) / frameCount) * 16),
-      detail: `Кадр ${sIdx + 1} из ${frameCount}`,
-    });
-  }
-  decodedCache.clear();
+  };
 
-  const referenceRgba = new Uint8ClampedArray(alignedRois[refSortedIdx]);
+  await getAlignedRoiFrame(refSortedIdx);
+
   const croppedPixels = fullW * fullH - roi.width * roi.height;
   const croppedPercent = Number(((croppedPixels / Math.max(1, fullW * fullH)) * 100).toFixed(1));
 
@@ -531,6 +523,18 @@ export async function runHdrMerge(
   };
 
   if (!memPlan.useTiling) {
+    // Load only up to tileThreshold (<= 12 MP) frames for non-tiled HDR
+    const alignedRois: Uint8ClampedArray[] = [];
+    for (let sIdx = 0; sIdx < frameCount; sIdx++) {
+      alignedRois.push(
+        sIdx === refSortedIdx ? referenceRgba! : await getAlignedRoiFrame(sIdx)
+      );
+      onProgress?.({
+        stage: 'Подготовка выровненных экспозиций',
+        percent: 42 + Math.round(((sIdx + 1) / frameCount) * 16),
+        detail: `Кадр ${sIdx + 1} из ${frameCount}`,
+      });
+    }
     onProgress?.({
       stage: options.mode === 'natural' ? 'Естественное слияние экспозиций (Mertens)' : 'Сборка 32-bit HDR и Tone Mapping',
       percent: 64,
@@ -543,7 +547,7 @@ export async function runHdrMerge(
       height: roi.height,
       rgba: merged.rgba,
       floatRgb: merged.floatRgb,
-      referenceRgba,
+      referenceRgba: referenceRgba!,
       cropInfo: {
         originalWidth: fullW,
         originalHeight: fullH,
@@ -554,38 +558,30 @@ export async function runHdrMerge(
       elapsedMs: Math.round(performance.now() - t0),
       sortedOrder: indices,
       evValues: relEvs,
-      exif: refFrame.exif,
-      sourceJpegDataUrl: refFrame.rawExifDataUrl,
+      exif: refExif,
+      sourceJpegDataUrl: refRawExifDataUrl,
     };
   }
 
-  // Tiled HDR processing
+  // Batched Streaming Tiled HDR processing for 12-60+ MP stacks
   const tiles = buildTileGrid(roi.width, roi.height, memPlan.tileSize, memPlan.overlap);
-  const outFloatAccum = new Float32Array(roi.width * roi.height * 3);
-  const outWeightAccum = new Float32Array(roi.width * roi.height);
+  const finalized = await runStreamingTiledFusion({
+    tiles,
+    frameCount,
+    roiWidth: roi.width,
+    roiHeight: roi.height,
+    overlap: memPlan.overlap,
+    getAlignedRoiFrame,
+    fuseTile: (tileFrames, tile) => mergeRegion(tileFrames, tile.padWidth, tile.padHeight),
+    onTileDone: (done, total) => {
+      onProgress?.({
+        stage: 'Потоковая тайловая HDR-сборка',
+        percent: 45 + Math.round((done / Math.max(1, total)) * 53),
+        detail: `Тайл ${done} из ${total}`,
+      });
+    },
+  });
 
-  for (let t = 0; t < tiles.length; t++) {
-    const tile = tiles[t];
-    const tileFrames = alignedRois.map((buf) => extractRgbaTile(buf, roi.width, tile));
-    const mergedTile = mergeRegion(tileFrames, tile.padWidth, tile.padHeight);
-    blendTileIntoOutput(
-      mergedTile.rgba,
-      mergedTile.floatRgb,
-      tile,
-      roi.width,
-      roi.height,
-      outFloatAccum,
-      outWeightAccum,
-      memPlan.overlap
-    );
-    onProgress?.({
-      stage: 'Тайловая HDR-сборка высокого разрешения',
-      percent: 60 + Math.round(((t + 1) / tiles.length) * 38),
-      detail: `Тайл ${t + 1} из ${tiles.length}`,
-    });
-  }
-
-  const finalized = finalizeTiledAccumulators(outFloatAccum, outWeightAccum, roi.width, roi.height);
   onProgress?.({ stage: 'Готово', percent: 100 });
 
   return {
@@ -593,7 +589,7 @@ export async function runHdrMerge(
     height: roi.height,
     rgba: finalized.rgba,
     floatRgb: finalized.floatRgb,
-    referenceRgba,
+    referenceRgba: referenceRgba!,
     cropInfo: {
       originalWidth: fullW,
       originalHeight: fullH,
@@ -604,7 +600,7 @@ export async function runHdrMerge(
     elapsedMs: Math.round(performance.now() - t0),
     sortedOrder: indices,
     evValues: relEvs,
-    exif: refFrame.exif,
-    sourceJpegDataUrl: refFrame.rawExifDataUrl,
+    exif: refExif,
+    sourceJpegDataUrl: refRawExifDataUrl,
   };
 }

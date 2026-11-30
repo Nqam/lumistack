@@ -1,4 +1,4 @@
-import { getOpenCV } from '../engine/cvLoader';
+import { formatOpenCvError, getOpenCV } from '../engine/cvLoader';
 import { decodeFrame } from '../engine/decoder';
 import { runFocusStack } from '../engine/focusStack';
 import { runHdrMerge } from '../engine/hdrMerge';
@@ -69,7 +69,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       post({ id: req.id, type: 'RESULT', result }, transfers);
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatOpenCvError(err);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const code = (err as any)?.code as string | undefined;
     post({ id: req.id, type: 'ERROR', message, code });

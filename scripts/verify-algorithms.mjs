@@ -290,6 +290,19 @@ async function main() {
     console.log(`  [Tiled 480x360 vs Non-Tiled] boundaryMAE=${meanBoundaryDiff.toFixed(2)} / 255`);
     assert.ok(meanBoundaryDiff < 3.0, `Tile boundary MAE too high: ${meanBoundaryDiff}`);
 
+    // 10-frame streaming tiled stack test (simulates multi-frame high-res batching)
+    const bigW = 640;
+    const bigH = 480;
+    const { frames: tenFrames } = makeFocusStackDataset(10, bigW, bigH, true);
+    const tenRes = await runFocusStack(
+      10,
+      async (i) => tenFrames[i],
+      { algorithm: 'pyramid', alignment: 'affine', quality: 'full', forceTileSize: 240 }
+    );
+    assert.equal(tenRes.tiled, true);
+    assert.ok(tenRes.width > bigW * 0.85 && tenRes.height > bigH * 0.85);
+    console.log(`  [10-frame Tiled Streaming] output=${tenRes.width}x${tenRes.height} (${tenRes.elapsedMs}ms) OK`);
+
     console.log('=== 4. 16-bit TIFF Encoder Verification ===');
     const fRgb = new Float32Array([0.0, 0.5, 1.0, 0.25, 0.75, 0.125]);
     const tiffBytes = encodeTiff16Rgb(2, 1, fRgb);

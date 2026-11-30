@@ -265,6 +265,8 @@ async function decodeStandardOrHeicToRgba(
     ctx.drawImage(bmp, 0, 0, w, h);
     bmp.close();
     const imgData = ctx.getImageData(0, 0, w, h);
+    canvas.width = 0;
+    canvas.height = 0;
     return {
       rgba: imgData.data,
       fullWidth,

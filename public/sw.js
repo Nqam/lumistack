@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lumistack-v3';
+const CACHE_NAME = 'lumistack-v4';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -28,10 +28,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML navigation, cache-first for static assets/WASM
+  // Network-first (bypassing HTTP cache) for HTML navigation so new deploys activate cleanly
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-cache' })
         .then((res) => {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy));

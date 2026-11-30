@@ -53,7 +53,14 @@ export class ProcessingClient {
 
       const onErr = (e: ErrorEvent) => {
         cleanup();
-        reject(new Error(e.message || 'Ошибка Web Worker во время обработки'));
+        if (this.worker) {
+          this.worker.terminate();
+          this.worker = null;
+        }
+        const detail = e.message?.trim();
+        const fallback =
+          'Сбой фонового обработчика (возможна нехватка памяти на полном разрешении или устаревший кэш после обновления сайта). Попробуйте обновить страницу или выбрать режим «Предпросмотр (1600px)».';
+        reject(new Error(detail ? `Ошибка Web Worker: ${detail}` : fallback));
       };
 
       worker.addEventListener('message', onMsg);

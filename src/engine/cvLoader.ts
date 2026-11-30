@@ -4,6 +4,22 @@ export type CV = any;
 let cvPromise: Promise<CV> | null = null;
 let cvInstance: CV | null = null;
 
+export function getCachedOpenCV(): CV | null {
+  return cvInstance;
+}
+
+export function formatOpenCvError(err: unknown): string {
+  if (typeof err === 'number' && cvInstance && typeof cvInstance.exceptionFromPtr === 'function') {
+    try {
+      const info = cvInstance.exceptionFromPtr(err);
+      if (info?.msg) return String(info.msg);
+    } catch {
+      // ignore pointer decode failure
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * Loads and caches @techstark/opencv-js in browser, Web Worker, or Node.js.
  * In browser/Worker contexts, loads the raw UMD opencv.js asset directly to avoid
@@ -14,52 +30,57 @@ export async function getOpenCV(opencvUrl?: string): Promise<CV> {
   if (cvPromise) return cvPromise;
 
   cvPromise = (async () => {
-    const nodeProcess = (globalThis as { process?: { versions?: { node?: string } } }).process;
-    const isNode = Boolean(nodeProcess?.versions?.node);
+    try {
+      const nodeProcess = (globalThis as { process?: { versions?: { node?: string } } }).process;
+      const isNode = Boolean(nodeProcess?.versions?.node);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let raw: any;
-    if (isNode) {
-      const modName = '@techstark/opencv-js';
-      const mod = await import(/* @vite-ignore */ modName);
-      raw = (mod as { default?: unknown }).default ?? mod;
-    } else {
-      const base = import.meta.env.BASE_URL || './';
-      const fallbackUrl = new URL(
-        base.startsWith('/') ? `${base}vendor/opencv.js` : '../vendor/opencv.js',
-        self.location.href
-      ).href;
-      const url = opencvUrl ?? fallbackUrl;
-      const resp = await fetch(url);
-      if (!resp.ok) {
-        throw new Error(`Не удалось загрузить OpenCV.js (${resp.status} ${url})`);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let raw: any;
+      if (isNode) {
+        const modName = '@techstark/opencv-js';
+        const mod = await import(/* @vite-ignore */ modName);
+        raw = (mod as { default?: unknown }).default ?? mod;
+      } else {
+        const base = import.meta.env.BASE_URL || './';
+        const fallbackUrl = new URL(
+          base.startsWith('/') ? `${base}vendor/opencv.js` : '../vendor/opencv.js',
+          self.location.href
+        ).href;
+        const url = opencvUrl ?? fallbackUrl;
+        const resp = await fetch(url);
+        if (!resp.ok) {
+          throw new Error(`Не удалось загрузить OpenCV.js (${resp.status} ${url})`);
+        }
+        const code = await resp.text();
+        const fakeModule: { exports: unknown } = { exports: {} };
+        const runner = new Function('module', 'exports', code);
+        runner(fakeModule, fakeModule.exports);
+        raw = fakeModule.exports;
       }
-      const code = await resp.text();
-      const fakeModule: { exports: unknown } = { exports: {} };
-      const runner = new Function('module', 'exports', code);
-      runner(fakeModule, fakeModule.exports);
-      raw = fakeModule.exports;
-    }
 
-    let resolved: CV;
-    if (raw instanceof Promise || typeof raw?.then === 'function') {
-      resolved = await raw;
-    } else if (typeof raw === 'function') {
-      resolved = await raw();
-    } else if (raw?.Mat) {
-      resolved = raw;
-    } else {
-      resolved = await new Promise<CV>((resolve) => {
-        raw.onRuntimeInitialized = () => resolve(raw);
-      });
-    }
+      let resolved: CV;
+      if (raw instanceof Promise || typeof raw?.then === 'function') {
+        resolved = await raw;
+      } else if (typeof raw === 'function') {
+        resolved = await raw();
+      } else if (raw?.Mat) {
+        resolved = raw;
+      } else {
+        resolved = await new Promise<CV>((resolve) => {
+          raw.onRuntimeInitialized = () => resolve(raw);
+        });
+      }
 
-    if (!resolved || typeof resolved.Mat !== 'function') {
-      throw new Error('OpenCV.js WASM runtime failed to initialize');
-    }
+      if (!resolved || typeof resolved.Mat !== 'function') {
+        throw new Error('OpenCV.js WASM runtime failed to initialize');
+      }
 
-    cvInstance = resolved;
-    return resolved;
+      cvInstance = resolved;
+      return resolved;
+    } catch (err) {
+      cvPromise = null;
+      throw err;
+    }
   })();
 
   return cvPromise;

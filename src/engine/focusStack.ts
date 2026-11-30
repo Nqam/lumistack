@@ -9,10 +9,8 @@ import {
 import { alignFocusStackFromFrames, warpMatToCommonROI } from './alignment';
 import {
   assessMemoryPlan,
-  blendTileIntoOutput,
   buildTileGrid,
-  extractRgbaTile,
-  finalizeTiledAccumulators,
+  runStreamingTiledFusion,
 } from './memory';
 import type {
   DecodedFrame,
@@ -145,16 +143,17 @@ function frameIndexColor(index: number, total: number): [number, number, number]
  * Streams a single ROI / tile across all frames using power-weighted Laplacian Pyramid fusion
  * (or DMap guided fusion), keeping only 1 frame's pyramids + accumulators in WASM heap at a time.
  */
-function fuseStackInMemory(
+async function fuseStackStreaming(
   cv: CV,
-  alignedFramesRgba: Uint8ClampedArray[],
+  frameCount: number,
+  getFrameRgba: (index: number) => Promise<Uint8ClampedArray>,
   width: number,
   height: number,
   options: FocusStackOptions,
-  buildFocusMap: boolean
-): { rgba: Uint8ClampedArray; floatRgb: Float32Array; focusMapRgba?: Uint8ClampedArray } {
+  buildFocusMap: boolean,
+  onFrameDone?: (passIdx: number, totalPasses: number) => void
+): Promise<{ rgba: Uint8ClampedArray; floatRgb: Float32Array; focusMapRgba?: Uint8ClampedArray }> {
   const levels = choosePyramidLevels(width, height);
-  const frameCount = alignedFramesRgba.length;
 
   // Persistent accumulators across frames (cleaned up manually in finally)
   const accumLap: CV[] = [];
@@ -175,13 +174,17 @@ function fuseStackInMemory(
 
     // In 'dmap' mode, compute a shared spatial focus index map first, then blend via smoothed weights
     let dmapWinners: Uint16Array | null = null;
+    const totalPasses = options.algorithm === 'dmap' ? frameCount * 2 : frameCount;
+    let donePasses = 0;
+
     if (options.algorithm === 'dmap') {
       dmapWinners = new Uint16Array(width * height);
       const maxScore = new Float32Array(width * height);
       for (let i = 0; i < frameCount; i++) {
+        const frameRgba = await getFrameRgba(i);
         const scope = new MatScope();
         try {
-          const mat = scope.track(rgbaToMat32FC3(cv, alignedFramesRgba[i], width, height));
+          const mat = scope.track(rgbaToMat32FC3(cv, frameRgba, width, height));
           const gray = scope.track(new cv.Mat());
           cv.cvtColor(mat, gray, cv.COLOR_RGB2GRAY);
           const lap = scope.track(new cv.Mat());
@@ -201,13 +204,16 @@ function fuseStackInMemory(
         } finally {
           scope.dispose();
         }
+        donePasses++;
+        onFrameDone?.(donePasses, totalPasses);
       }
     }
 
     for (let i = 0; i < frameCount; i++) {
+      const frameRgba = await getFrameRgba(i);
       const scope = new MatScope();
       try {
-        const mat32f3 = scope.track(rgbaToMat32FC3(cv, alignedFramesRgba[i], width, height));
+        const mat32f3 = scope.track(rgbaToMat32FC3(cv, frameRgba, width, height));
         const { gauss, lap } = buildLaplacianPyramid(cv, mat32f3, levels, scope);
 
         if (options.algorithm === 'dmap' && dmapWinners) {
@@ -245,7 +251,6 @@ function fuseStackInMemory(
           }
         } else {
           // 'pyramid' mode: Power-weighted energy fusion per pyramid level
-          // Fine levels use higher exponent (sharpest wins cleanly), coarse levels blend smoothly
           for (let l = 0; l < levels; l++) {
             const isBase = l === levels - 1;
             const energy = computeLevelEnergy(cv, lap[l], gauss[l], isBase, scope);
@@ -260,11 +265,9 @@ function fuseStackInMemory(
               }
             }
 
-            // Power weight: fine levels p=5 (dominant sharp plane, smooth tie-breaking), base level p=1.5
             const power = isBase ? 1.5 : Math.max(2.5, 5.5 - l * 0.5);
             const wArr = new Float32Array(eData.length);
             for (let p = 0; p < eData.length; p++) {
-              // Scale energy before pow to avoid underflow on smooth areas
               const scaled = eData[p] * 20.0 + 1e-3;
               wArr[p] = Math.pow(scaled, power);
             }
@@ -286,6 +289,8 @@ function fuseStackInMemory(
       } finally {
         scope.dispose();
       }
+      donePasses++;
+      onFrameDone?.(donePasses, totalPasses);
     }
 
     // Normalize each pyramid level by accumulated weight and reconstruct
@@ -294,7 +299,9 @@ function fuseStackInMemory(
       const normalizedLap: CV[] = [];
       for (let l = 0; l < levels; l++) {
         const wSafe = finalScope.track(new cv.Mat());
-        const eps = finalScope.track(new cv.Mat(accumWeight[l].rows, accumWeight[l].cols, cv.CV_32F, new cv.Scalar(1e-6)));
+        const eps = finalScope.track(
+          new cv.Mat(accumWeight[l].rows, accumWeight[l].cols, cv.CV_32F, new cv.Scalar(1e-6))
+        );
         cv.add(accumWeight[l], eps, wSafe);
 
         const wVec = finalScope.track(new cv.MatVector());
@@ -340,7 +347,7 @@ function fuseStackInMemory(
  * Full Focus Stacking pipeline:
  * 1. Alignment & Focus Breathing compensation (ECC + ORB fallback)
  * 2. Common valid ROI calculation
- * 3. Streaming / Tiled Multi-Scale Laplacian Pyramid Fusion
+ * 3. True Streaming / Batched-Tile Multi-Scale Laplacian Pyramid Fusion (1 frame in RAM at a time)
  * 4. Focus Map generation
  */
 export async function runFocusStack(
@@ -358,27 +365,30 @@ export async function runFocusStack(
   const cv = await getOpenCV();
 
   const maxDim = options.quality === 'preview' ? options.previewMaxDim ?? 1600 : undefined;
-  const cachedFrames = new Map<number, DecodedFrame>();
 
-  const loadFrame = async (idx: number): Promise<DecodedFrame> => {
-    const existing = cachedFrames.get(idx);
-    if (existing) return existing;
-    const decoded = await getDecodedFrame(idx, maxDim);
-    // Keep cache bounded when stack is huge
-    if (cachedFrames.size >= 4) {
-      const oldestKey = cachedFrames.keys().next().value;
-      if (oldestKey !== undefined) cachedFrames.delete(oldestKey);
-    }
-    cachedFrames.set(idx, decoded);
-    return decoded;
-  };
+  let refExif: DecodedFrame['exif'] | undefined;
+  let refRawExifDataUrl: string | undefined;
+  let fullW = 0;
+  let fullH = 0;
 
   onProgress?.({ stage: 'Выравнивание и компенсация Focus Breathing', percent: 8 });
   const alignment = await alignFocusStackFromFrames(
     cv,
     frameCount,
     async (i) => {
-      const f = await loadFrame(i);
+      const f = await getDecodedFrame(i, maxDim);
+      if (fullW === 0) {
+        fullW = f.width;
+        fullH = f.height;
+      } else if (f.width !== fullW || f.height !== fullH) {
+        throw new Error(
+          `Кадр #${i + 1} имеет разрешение ${f.width}×${f.height}, отличное от опорного ${fullW}×${fullH}.`
+        );
+      }
+      if (i === Math.floor(frameCount / 2)) {
+        refExif = f.exif;
+        refRawExifDataUrl = f.rawExifDataUrl;
+      }
       return { rgba: f.rgba, width: f.width, height: f.height };
     },
     options.alignment,
@@ -392,54 +402,55 @@ export async function runFocusStack(
     }
   );
 
-  const firstFrame = await loadFrame(alignment.referenceIndex);
-  const fullW = firstFrame.width;
-  const fullH = firstFrame.height;
   const roi: RectROI = alignment.commonROI;
-
   const memPlan = assessMemoryPlan(roi.width, roi.height, frameCount, options.forceTileSize);
   if (memPlan.warning) {
     onProgress?.({ stage: 'Оценка памяти', percent: 37, detail: memPlan.warning });
   }
 
-  onProgress?.({ stage: 'Подготовка и кадрирование в общую область', percent: 38 });
-  const alignedRois: Uint8ClampedArray[] = [];
-  for (let i = 0; i < frameCount; i++) {
-    const f = await loadFrame(i);
-    if (f.width !== fullW || f.height !== fullH) {
-      throw new Error(
-        `Кадр #${i + 1} имеет разрешение ${f.width}×${f.height}, отличное от опорного ${fullW}×${fullH}.`
-      );
-    }
+  let referenceRgba: Uint8ClampedArray | null = null;
+  const getAlignedRoiFrame = async (i: number): Promise<Uint8ClampedArray> => {
+    const f = await getDecodedFrame(i, maxDim);
     const scope = new MatScope();
     try {
       const mat4 = scope.track(cv.matFromArray(f.height, f.width, cv.CV_8UC4, f.rgba));
       const warped = scope.track(
         warpMatToCommonROI(cv, mat4, alignment.matrices[i], fullW, fullH, roi)
       );
-      alignedRois.push(new Uint8ClampedArray(warped.data));
+      const buf = new Uint8ClampedArray(warped.data);
+      if (i === alignment.referenceIndex && !referenceRgba) {
+        referenceRgba = new Uint8ClampedArray(buf);
+      }
+      return buf;
     } finally {
       scope.dispose();
     }
-    onProgress?.({
-      stage: 'Применение трансформаций выравнивания',
-      percent: 38 + Math.round(((i + 1) / frameCount) * 18),
-      detail: `Кадр ${i + 1} из ${frameCount}`,
-    });
-  }
-  cachedFrames.clear();
+  };
 
-  const referenceRgba = new Uint8ClampedArray(alignedRois[alignment.referenceIndex]);
+  // Ensure referenceRgba is always captured for before/after comparison
+  await getAlignedRoiFrame(alignment.referenceIndex);
+
   const croppedPixels = fullW * fullH - roi.width * roi.height;
   const croppedPercent = Number(((croppedPixels / Math.max(1, fullW * fullH)) * 100).toFixed(1));
 
   if (!memPlan.useTiling) {
-    onProgress?.({
-      stage: options.algorithm === 'dmap' ? 'Построение карты резкости' : 'Пирамидальное слияние резкости',
-      percent: 62,
-    });
-    const fused = fuseStackInMemory(cv, alignedRois, roi.width, roi.height, options, true);
-    onProgress?.({ stage: 'Завершение сборки', percent: 98 });
+    const fused = await fuseStackStreaming(
+      cv,
+      frameCount,
+      getAlignedRoiFrame,
+      roi.width,
+      roi.height,
+      options,
+      true,
+      (done, total) => {
+        onProgress?.({
+          stage: options.algorithm === 'dmap' ? 'Построение карты резкости' : 'Пирамидальное слияние резкости',
+          percent: 40 + Math.round((done / Math.max(1, total)) * 56),
+          detail: `Проход ${done} из ${total}`,
+        });
+      }
+    );
+    onProgress?.({ stage: 'Завершение сборки', percent: 99 });
 
     return {
       width: roi.width,
@@ -447,7 +458,7 @@ export async function runFocusStack(
       rgba: fused.rgba,
       floatRgb: fused.floatRgb,
       focusMapRgba: fused.focusMapRgba,
-      referenceRgba,
+      referenceRgba: referenceRgba!,
       cropInfo: {
         originalWidth: fullW,
         originalHeight: fullH,
@@ -456,38 +467,39 @@ export async function runFocusStack(
       },
       tiled: false,
       elapsedMs: Math.round(performance.now() - t0),
-      exif: firstFrame.exif,
-      sourceJpegDataUrl: firstFrame.rawExifDataUrl,
+      exif: refExif,
+      sourceJpegDataUrl: refRawExifDataUrl,
     };
   }
 
-  // Tiled Processing for 24-60+ MP images
+  // Batched Streaming Tiled Processing for 12-60+ MP stacks
   const tiles = buildTileGrid(roi.width, roi.height, memPlan.tileSize, memPlan.overlap);
-  const outFloatAccum = new Float32Array(roi.width * roi.height * 3);
-  const outWeightAccum = new Float32Array(roi.width * roi.height);
+  const finalized = await runStreamingTiledFusion({
+    tiles,
+    frameCount,
+    roiWidth: roi.width,
+    roiHeight: roi.height,
+    overlap: memPlan.overlap,
+    getAlignedRoiFrame,
+    fuseTile: (tileFrames, tile) =>
+      fuseStackStreaming(
+        cv,
+        tileFrames.length,
+        async (i) => tileFrames[i],
+        tile.padWidth,
+        tile.padHeight,
+        options,
+        false
+      ),
+    onTileDone: (done, total) => {
+      onProgress?.({
+        stage: 'Потоковое тайловое слияние',
+        percent: 42 + Math.round((done / Math.max(1, total)) * 56),
+        detail: `Тайл ${done} из ${total}`,
+      });
+    },
+  });
 
-  for (let t = 0; t < tiles.length; t++) {
-    const tile = tiles[t];
-    const tileFrames = alignedRois.map((buf) => extractRgbaTile(buf, roi.width, tile));
-    const fusedTile = fuseStackInMemory(cv, tileFrames, tile.padWidth, tile.padHeight, options, false);
-    blendTileIntoOutput(
-      fusedTile.rgba,
-      fusedTile.floatRgb,
-      tile,
-      roi.width,
-      roi.height,
-      outFloatAccum,
-      outWeightAccum,
-      memPlan.overlap
-    );
-    onProgress?.({
-      stage: 'Тайловое слияние высокого разрешения',
-      percent: 58 + Math.round(((t + 1) / tiles.length) * 38),
-      detail: `Тайл ${t + 1} из ${tiles.length} (${tile.padWidth}×${tile.padHeight})`,
-    });
-  }
-
-  const finalized = finalizeTiledAccumulators(outFloatAccum, outWeightAccum, roi.width, roi.height);
   onProgress?.({ stage: 'Готово', percent: 100 });
 
   return {
@@ -495,7 +507,7 @@ export async function runFocusStack(
     height: roi.height,
     rgba: finalized.rgba,
     floatRgb: finalized.floatRgb,
-    referenceRgba,
+    referenceRgba: referenceRgba!,
     cropInfo: {
       originalWidth: fullW,
       originalHeight: fullH,
@@ -504,7 +516,7 @@ export async function runFocusStack(
     },
     tiled: true,
     elapsedMs: Math.round(performance.now() - t0),
-    exif: firstFrame.exif,
-    sourceJpegDataUrl: firstFrame.rawExifDataUrl,
+    exif: refExif,
+    sourceJpegDataUrl: refRawExifDataUrl,
   };
 }

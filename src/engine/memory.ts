@@ -34,11 +34,11 @@ export function assessMemoryPlan(
   const cores = nav?.hardwareConcurrency ?? 4;
 
   // Threshold above which single-shot full-frame float pyramids exceed safe WASM heap
-  const tilePixelThreshold = isIOS ? 8_000_000 : isMobile ? 12_000_000 : 20_000_000;
+  const tilePixelThreshold = isIOS ? 6_000_000 : isMobile ? 8_000_000 : 12_000_000;
   const totalPixels = width * height;
 
   let useTiling = forceTileSize ? true : totalPixels > tilePixelThreshold;
-  let tileSize = forceTileSize ?? (isIOS ? 1024 : isMobile ? 1280 : 1600);
+  let tileSize = forceTileSize ?? (isIOS || isMobile ? 1024 : 1280);
   const overlap = Math.min(96, Math.floor(tileSize / 6));
 
   if (tileSize >= Math.max(width, height) && !forceTileSize) {
@@ -206,4 +206,75 @@ export function finalizeTiledAccumulators(
     rgba[i4 + 3] = 255;
   }
   return { rgba, floatRgb };
+}
+
+/**
+ * Executes tiled image fusion in bounded-memory streaming batches so that even
+ * 10-30 full-resolution 24-60 MP photos never exceed Web Worker / WASM memory limits.
+ */
+export async function runStreamingTiledFusion(params: {
+  tiles: TileRect[];
+  frameCount: number;
+  roiWidth: number;
+  roiHeight: number;
+  overlap: number;
+  getAlignedRoiFrame: (frameIdx: number) => Promise<Uint8ClampedArray>;
+  fuseTile: (
+    tileFrames: Uint8ClampedArray[],
+    tile: TileRect,
+    tileIdx: number
+  ) =>
+    | { rgba: Uint8ClampedArray; floatRgb?: Float32Array }
+    | Promise<{ rgba: Uint8ClampedArray; floatRgb?: Float32Array }>;
+  onTileDone?: (doneCount: number, totalCount: number) => void;
+}): Promise<{ rgba: Uint8ClampedArray; floatRgb: Float32Array }> {
+  const { tiles, frameCount, roiWidth, roiHeight, overlap, getAlignedRoiFrame, fuseTile, onTileDone } = params;
+
+  const outFloatAccum = new Float32Array(roiWidth * roiHeight * 3);
+  const outWeightAccum = new Float32Array(roiWidth * roiHeight);
+
+  const avgTileBytes =
+    tiles.length > 0
+      ? (tiles.reduce((acc, t) => acc + t.padWidth * t.padHeight, 0) / tiles.length) * 4
+      : 4 * 1024 * 1024;
+  const maxBatchBytes = 120_000_000; // <= 120 MB for tile patches in RAM
+  const batchSize = Math.max(
+    1,
+    Math.min(tiles.length, Math.floor(maxBatchBytes / Math.max(1, avgTileBytes * frameCount)))
+  );
+
+  let doneCount = 0;
+  for (let start = 0; start < tiles.length; start += batchSize) {
+    const batch = tiles.slice(start, start + batchSize);
+    const batchPatches: Uint8ClampedArray[][] = batch.map(() => new Array<Uint8ClampedArray>(frameCount));
+
+    // Stream each frame once per batch and extract only this batch's tiles
+    for (let i = 0; i < frameCount; i++) {
+      const frameRoi = await getAlignedRoiFrame(i);
+      for (let b = 0; b < batch.length; b++) {
+        batchPatches[b][i] = extractRgbaTile(frameRoi, roiWidth, batch[b]);
+      }
+    }
+
+    for (let b = 0; b < batch.length; b++) {
+      const tile = batch[b];
+      const fusedTile = await fuseTile(batchPatches[b], tile, start + b);
+      // Free tile patches immediately after fusion
+      batchPatches[b].length = 0;
+      blendTileIntoOutput(
+        fusedTile.rgba,
+        fusedTile.floatRgb,
+        tile,
+        roiWidth,
+        roiHeight,
+        outFloatAccum,
+        outWeightAccum,
+        overlap
+      );
+      doneCount++;
+      onTileDone?.(doneCount, tiles.length);
+    }
+  }
+
+  return finalizeTiledAccumulators(outFloatAccum, outWeightAccum, roiWidth, roiHeight);
 }
