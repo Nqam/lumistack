@@ -1,0 +1,530 @@
+import { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  FolderOpen,
+  ImagePlus,
+  Play,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import type {
+  AlignmentModel,
+  FocusAlgorithm,
+  FocusStackOptions,
+  FrameExif,
+  HdrMergeOptions,
+  HdrMode,
+  ProgressEvent,
+  QualityMode,
+} from '../engine/types';
+
+export interface LoadedFrameItem {
+  id: string;
+  file: File;
+  thumbnailUrl?: string;
+  width?: number;
+  height?: number;
+  format: string;
+  exif: FrameExif;
+  error?: string;
+}
+
+interface WorkspaceViewProps {
+  mode: 'focus' | 'hdr';
+  frames: LoadedFrameItem[];
+  loadingThumbs: boolean;
+  processing: boolean;
+  progress: ProgressEvent | null;
+  errorMsg: string | null;
+  focusOptions: FocusStackOptions;
+  hdrOptions: HdrMergeOptions;
+  onAddFiles: (files: FileList | File[]) => void;
+  onRemoveFrame: (id: string) => void;
+  onMoveFrame: (index: number, delta: -1 | 1) => void;
+  onClearAll: () => void;
+  onChangeFocusOptions: (next: FocusStackOptions) => void;
+  onChangeHdrOptions: (next: HdrMergeOptions) => void;
+  onRun: () => void;
+  onCancel: () => void;
+}
+
+const ACCEPT_ATTR =
+  'image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif,.dng,.arw,.raf,.cr2,.cr3,.nef,.nrw,.orf,.rw2,.pef,.srw';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+function formatShutter(t?: number): string {
+  if (!t) return '';
+  if (t >= 1) return `${t.toFixed(1)}s`;
+  return `1/${Math.round(1 / t)}s`;
+}
+
+export function WorkspaceView({
+  mode,
+  frames,
+  loadingThumbs,
+  processing,
+  progress,
+  errorMsg,
+  focusOptions,
+  hdrOptions,
+  onAddFiles,
+  onRemoveFrame,
+  onMoveFrame,
+  onClearAll,
+  onChangeFocusOptions,
+  onChangeHdrOptions,
+  onRun,
+  onCancel,
+}: WorkspaceViewProps) {
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  const totalBytes = frames.reduce((acc, f) => acc + f.file.size, 0);
+  const validCount = frames.filter((f) => !f.error).length;
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (e.dataTransfer.files?.length) {
+      onAddFiles(e.dataTransfer.files);
+    }
+  };
+
+  return (
+    <div className="main-content">
+      <div className="workspace-grid">
+        {/* Left: Upload & Frames */}
+        <div className="panel">
+          <div className="panel-header">
+            <h2 className="panel-title">
+              {mode === 'focus' ? 'Кадры Focus Bracketing' : 'Кадры Exposure Bracketing'}
+            </h2>
+            {frames.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={onClearAll}
+                disabled={processing}
+              >
+                <Trash2 size={15} /> Очистить
+              </button>
+            )}
+          </div>
+
+          <input
+            ref={galleryInputRef}
+            type="file"
+            multiple
+            accept={ACCEPT_ATTR}
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              if (e.target.files?.length) onAddFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={filesInputRef}
+            type="file"
+            multiple
+            accept="*/*"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              if (e.target.files?.length) onAddFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          <div
+            className={`dropzone ${dragOver ? 'dragover' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            onClick={() => galleryInputRef.current?.click()}
+          >
+            <ImagePlus size={30} color="#38bdf8" />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: '0.98rem' }}>
+                Добавить серию фотографий
+              </div>
+              <div style={{ fontSize: '0.82rem', color: '#94a3b8', marginTop: 2 }}>
+                Перетащите файлы сюда или выберите несколько кадров (JPEG, HEIC, DNG, ARW, RAF, CR2/3, NEF)
+              </div>
+            </div>
+            <div className="dropzone-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => galleryInputRef.current?.click()}
+                disabled={processing}
+              >
+                <ImagePlus size={16} /> Из галереи / фото
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => filesInputRef.current?.click()}
+                disabled={processing}
+              >
+                <FolderOpen size={16} /> Файловый менеджер (RAW)
+              </button>
+            </div>
+          </div>
+
+          <div className="stats-row">
+            <span>
+              Кадров: <strong>{frames.length}</strong>
+              {loadingThumbs ? ' (чтение метаданных…)' : ''}
+            </span>
+            <span>
+              Объём: <strong>{formatBytes(totalBytes)}</strong>
+            </span>
+          </div>
+
+          {errorMsg && (
+            <div className="alert alert-error">
+              <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>{errorMsg}</div>
+            </div>
+          )}
+
+          {frames.length > 0 && (
+            <div className="thumb-list">
+              {frames.map((item, idx) => (
+                <div key={item.id} className="thumb-card">
+                  <div className="thumb-img-wrap">
+                    {item.thumbnailUrl ? (
+                      <img src={item.thumbnailUrl} alt={item.file.name} />
+                    ) : (
+                      <div
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          display: 'grid',
+                          placeItems: 'center',
+                          fontSize: '0.72rem',
+                          color: item.error ? '#f87171' : '#64748b',
+                          padding: 6,
+                          textAlign: 'center',
+                        }}
+                      >
+                        {item.error ? 'Ошибка' : item.format}
+                      </div>
+                    )}
+                    <span className="thumb-badge">#{idx + 1}</span>
+                    {mode === 'hdr' && typeof item.exif.computedEv === 'number' && (
+                      <span className="thumb-ev">
+                        {item.exif.exposureBias !== undefined
+                          ? `${item.exif.exposureBias >= 0 ? '+' : ''}${item.exif.exposureBias.toFixed(1)} EV`
+                          : `EV ${item.exif.computedEv.toFixed(1)}`}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="thumb-info">
+                    <div className="thumb-name" title={item.file.name}>
+                      {item.file.name}
+                    </div>
+                    <div className="thumb-sub">
+                      {item.width && item.height ? `${item.width}×${item.height} · ` : ''}
+                      {item.format} · {formatBytes(item.file.size)}
+                    </div>
+                    {item.exif.exposureTime && (
+                      <div className="thumb-sub">
+                        {formatShutter(item.exif.exposureTime)}
+                        {item.exif.fNumber ? ` · f/${item.exif.fNumber}` : ''}
+                        {item.exif.iso ? ` · ISO ${item.exif.iso}` : ''}
+                      </div>
+                    )}
+                    {item.error && (
+                      <div className="thumb-sub" style={{ color: '#fca5a5' }}>
+                        {item.error}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="thumb-controls">
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => onMoveFrame(idx, -1)}
+                      disabled={idx === 0 || processing}
+                      aria-label="Переместить выше"
+                    >
+                      <ArrowUp size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => onMoveFrame(idx, 1)}
+                      disabled={idx === frames.length - 1 || processing}
+                      aria-label="Переместить ниже"
+                    >
+                      <ArrowDown size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => onRemoveFrame(item.id)}
+                      disabled={processing}
+                      aria-label="Удалить кадр"
+                    >
+                      <Trash2 size={15} color="#f87171" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Processing Options & Action */}
+        <div className="panel">
+          <h3 className="panel-title">Параметры обработки</h3>
+
+          {mode === 'focus' ? (
+            <>
+              <div className="field">
+                <div className="field-label">Алгоритм слияния</div>
+                <div className="segmented">
+                  {(['pyramid', 'dmap'] as FocusAlgorithm[]).map((alg) => (
+                    <button
+                      key={alg}
+                      type="button"
+                      className={`seg-btn ${focusOptions.algorithm === alg ? 'active' : ''}`}
+                      onClick={() => onChangeFocusOptions({ ...focusOptions, algorithm: alg })}
+                      disabled={processing}
+                    >
+                      {alg === 'pyramid' ? 'Пирамида (PMax)' : 'Карта резкости (DMap)'}
+                    </button>
+                  ))}
+                </div>
+                <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                  {focusOptions.algorithm === 'pyramid'
+                    ? 'Мультимасштабное Лапласово слияние: максимум микродеталей, волосков и текстур без ореолов.'
+                    : 'Пространственно сглаженная карта фокусных плоскостей: чистые переходы на ровных фонах.'}
+                </span>
+              </div>
+
+              <div className="field">
+                <div className="field-label">Выравнивание и Focus Breathing</div>
+                <div className="segmented three">
+                  {(
+                    [
+                      ['affine', 'Авто (Affine)'],
+                      ['homography', 'Перспектива'],
+                      ['none', 'Выкл'],
+                    ] as Array<[AlignmentModel, string]>
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`seg-btn ${focusOptions.alignment === val ? 'active' : ''}`}
+                      onClick={() => onChangeFocusOptions({ ...focusOptions, alignment: val })}
+                      disabled={processing}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field">
+                <div className="field-label">Режим разрешения</div>
+                <div className="segmented">
+                  {(
+                    [
+                      ['full', 'Полное качество'],
+                      ['preview', 'Предпросмотр (1600px)'],
+                    ] as Array<[QualityMode, string]>
+                  ).map(([q, label]) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className={`seg-btn ${focusOptions.quality === q ? 'active' : ''}`}
+                      onClick={() => onChangeFocusOptions({ ...focusOptions, quality: q })}
+                      disabled={processing}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="field">
+                <div className="field-label">Стиль HDR</div>
+                <div className="segmented">
+                  {(
+                    [
+                      ['natural', 'Естественный HDR'],
+                      ['extended', 'Расширенный HDR'],
+                    ] as Array<[HdrMode, string]>
+                  ).map(([m, label]) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={`seg-btn ${hdrOptions.mode === m ? 'active' : ''}`}
+                      onClick={() => onChangeHdrOptions({ ...hdrOptions, mode: m })}
+                      disabled={processing}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                  {hdrOptions.mode === 'natural'
+                    ? 'Mertens Exposure Fusion: реалистичная фотография без пережаренного HDR-эффекта.'
+                    : '32-bit Radiance Map + Tone Mapping: глубокое восстановление светов и теней.'}
+                </span>
+              </div>
+
+              <label className="toggle-row">
+                <span>Автосортировка по экспозиции (EV)</span>
+                <input
+                  type="checkbox"
+                  checked={hdrOptions.autoSortByEv}
+                  disabled={processing}
+                  onChange={(e) =>
+                    onChangeHdrOptions({ ...hdrOptions, autoSortByEv: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="toggle-row">
+                <span>Выравнивание кадров (Ward MTB)</span>
+                <input
+                  type="checkbox"
+                  checked={hdrOptions.align}
+                  disabled={processing}
+                  onChange={(e) =>
+                    onChangeHdrOptions({ ...hdrOptions, align: e.target.checked })
+                  }
+                />
+              </label>
+
+              <label className="toggle-row">
+                <span>Подавление двоения (Ghost Removal)</span>
+                <input
+                  type="checkbox"
+                  checked={hdrOptions.ghostRemoval}
+                  disabled={processing}
+                  onChange={(e) =>
+                    onChangeHdrOptions({ ...hdrOptions, ghostRemoval: e.target.checked })
+                  }
+                />
+              </label>
+
+              {hdrOptions.mode === 'extended' && (
+                <>
+                  <div className="field">
+                    <div className="field-label">
+                      <span>Вытягивание деталей и ДД</span>
+                      <span>{Math.round(hdrOptions.toneStrength * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(hdrOptions.toneStrength * 100)}
+                      disabled={processing}
+                      onChange={(e) =>
+                        onChangeHdrOptions({
+                          ...hdrOptions,
+                          toneStrength: Number(e.target.value) / 100,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <div className="field-label">
+                      <span>Насыщенность</span>
+                      <span>{Math.round(hdrOptions.saturation * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={80}
+                      max={145}
+                      value={Math.round(hdrOptions.saturation * 100)}
+                      disabled={processing}
+                      onChange={(e) =>
+                        onChangeHdrOptions({
+                          ...hdrOptions,
+                          saturation: Number(e.target.value) / 100,
+                        })
+                      }
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="field">
+                <div className="field-label">Режим разрешения</div>
+                <div className="segmented">
+                  {(
+                    [
+                      ['full', 'Полное качество'],
+                      ['preview', 'Предпросмотр (1600px)'],
+                    ] as Array<[QualityMode, string]>
+                  ).map(([q, label]) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className={`seg-btn ${hdrOptions.quality === q ? 'active' : ''}`}
+                      onClick={() => onChangeHdrOptions({ ...hdrOptions, quality: q })}
+                      disabled={processing}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {processing && progress ? (
+            <div className="progress-box">
+              <div className="stats-row" style={{ color: '#e2e8f0' }}>
+                <strong>{progress.stage}</strong>
+                <span>{progress.percent}%</span>
+              </div>
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${progress.percent}%` }} />
+              </div>
+              {progress.detail && (
+                <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>{progress.detail}</div>
+              )}
+              <button type="button" className="btn btn-danger btn-block" onClick={onCancel}>
+                <XCircle size={18} /> Отменить обработку
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              disabled={validCount < 2 || loadingThumbs}
+              onClick={onRun}
+            >
+              <Play size={18} />
+              {validCount < 2
+                ? 'Загрузите минимум 2 фото'
+                : mode === 'focus'
+                  ? `Объединить резкость (${validCount} кадр.)`
+                  : `Объединить HDR (${validCount} кадр.)`}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

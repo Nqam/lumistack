@@ -1,0 +1,19 @@
+{
+  "name": "LumiStack — Focus & HDR Studio",
+  "short_name": "LumiStack",
+  "description": "Локальный Focus Stacking и Exposure Blending (HDR) на устройстве без потери качества.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
