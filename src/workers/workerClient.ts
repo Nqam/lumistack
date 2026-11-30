@@ -62,13 +62,24 @@ export class ProcessingClient {
     });
   }
 
+  private getOpenCvUrl(): string {
+    const base = import.meta.env.BASE_URL || './';
+    return new URL(`${base}vendor/opencv.js`, window.location.href).href;
+  }
+
   runFocusStack(
     files: File[],
     options: FocusStackOptions,
     onProgress: (ev: ProgressEvent) => void
   ): Promise<StackResult> {
     return this.runJob(
-      { id: crypto.randomUUID(), type: 'FOCUS_STACK', files, options },
+      {
+        id: crypto.randomUUID(),
+        type: 'FOCUS_STACK',
+        files,
+        options,
+        opencvUrl: this.getOpenCvUrl(),
+      },
       onProgress
     );
   }
@@ -79,7 +90,13 @@ export class ProcessingClient {
     onProgress: (ev: ProgressEvent) => void
   ): Promise<StackResult> {
     return this.runJob(
-      { id: crypto.randomUUID(), type: 'HDR_MERGE', files, options },
+      {
+        id: crypto.randomUUID(),
+        type: 'HDR_MERGE',
+        files,
+        options,
+        opencvUrl: this.getOpenCvUrl(),
+      },
       onProgress
     );
   }

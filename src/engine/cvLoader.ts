@@ -6,21 +6,46 @@ let cvInstance: CV | null = null;
 
 /**
  * Loads and caches @techstark/opencv-js in browser, Web Worker, or Node.js.
+ * In browser/Worker contexts, loads the raw UMD opencv.js asset directly to avoid
+ * Rolldown CJS-to-ESM Promise proxy issues (`Promise.prototype.then called on incompatible receiver`).
  */
-export async function getOpenCV(): Promise<CV> {
+export async function getOpenCV(opencvUrl?: string): Promise<CV> {
   if (cvInstance) return cvInstance;
   if (cvPromise) return cvPromise;
 
   cvPromise = (async () => {
-    const mod = await import('@techstark/opencv-js');
+    const nodeProcess = (globalThis as { process?: { versions?: { node?: string } } }).process;
+    const isNode = Boolean(nodeProcess?.versions?.node);
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw: any = (mod as any).default ?? mod;
+    let raw: any;
+    if (isNode) {
+      const modName = '@techstark/opencv-js';
+      const mod = await import(/* @vite-ignore */ modName);
+      raw = (mod as { default?: unknown }).default ?? mod;
+    } else {
+      const base = import.meta.env.BASE_URL || './';
+      const fallbackUrl = new URL(
+        base.startsWith('/') ? `${base}vendor/opencv.js` : '../vendor/opencv.js',
+        self.location.href
+      ).href;
+      const url = opencvUrl ?? fallbackUrl;
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        throw new Error(`Не удалось загрузить OpenCV.js (${resp.status} ${url})`);
+      }
+      const code = await resp.text();
+      const fakeModule: { exports: unknown } = { exports: {} };
+      const runner = new Function('module', 'exports', code);
+      runner(fakeModule, fakeModule.exports);
+      raw = fakeModule.exports;
+    }
 
     let resolved: CV;
-    if (raw instanceof Promise) {
+    if (raw instanceof Promise || typeof raw?.then === 'function') {
       resolved = await raw;
-    } else if (typeof raw?.then === 'function') {
-      resolved = await raw;
+    } else if (typeof raw === 'function') {
+      resolved = await raw();
     } else if (raw?.Mat) {
       resolved = raw;
     } else {

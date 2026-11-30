@@ -1,3 +1,4 @@
+import { getOpenCV } from '../engine/cvLoader';
 import { decodeFrame } from '../engine/decoder';
 import { runFocusStack } from '../engine/focusStack';
 import { runHdrMerge } from '../engine/hdrMerge';
@@ -14,12 +15,14 @@ export type WorkerRequest =
       type: 'FOCUS_STACK';
       files: File[];
       options: FocusStackOptions;
+      opencvUrl?: string;
     }
   | {
       id: string;
       type: 'HDR_MERGE';
       files: File[];
       options: HdrMergeOptions;
+      opencvUrl?: string;
     };
 
 export type WorkerResponse =
@@ -34,6 +37,8 @@ function post(msg: WorkerResponse, transfer: Transferable[] = []): void {
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const req = event.data;
   try {
+    await getOpenCV(req.opencvUrl);
+
     if (req.type === 'FOCUS_STACK') {
       const result = await runFocusStack(
         req.files.length,
