@@ -338,7 +338,7 @@ async function main() {
     );
     assert.equal(
       buildOutputBaseName(['DSC00450.ARW', 'DSC00454.ARW'], 'hdr'),
-      'DSC00450-0454_hdr'
+      'DSC00450-00454_hdr'
     );
     assert.equal(
       buildOutputBaseName(['sceneA.jpg', 'sceneB.jpg'], 'focus'),
