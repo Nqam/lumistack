@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  ArrowUpAZ,
   FolderOpen,
   ImagePlus,
   Play,
@@ -44,6 +45,9 @@ interface WorkspaceViewProps {
   onRemoveFrame: (id: string) => void;
   onMoveFrame: (index: number, delta: -1 | 1) => void;
   onClearAll: () => void;
+  autoSortByName: boolean;
+  onToggleAutoSortByName: (enabled: boolean) => void;
+  onSortByName: () => void;
   onChangeFocusOptions: (next: FocusStackOptions) => void;
   onChangeHdrOptions: (next: HdrMergeOptions) => void;
   onRun: () => void;
@@ -77,6 +81,9 @@ export function WorkspaceView({
   onRemoveFrame,
   onMoveFrame,
   onClearAll,
+  autoSortByName,
+  onToggleAutoSortByName,
+  onSortByName,
   onChangeFocusOptions,
   onChangeHdrOptions,
   onRun,
@@ -107,14 +114,27 @@ export function WorkspaceView({
               {mode === 'focus' ? 'Кадры Focus Bracketing' : 'Кадры Exposure Bracketing'}
             </h2>
             {frames.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-sm btn-danger"
-                onClick={onClearAll}
-                disabled={processing}
-              >
-                <Trash2 size={15} /> Очистить
-              </button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {frames.length >= 2 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={onSortByName}
+                    disabled={processing}
+                    title="Отсортировать кадры по имени с учётом чисел"
+                  >
+                    <ArrowUpAZ size={15} /> По имени
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={onClearAll}
+                  disabled={processing}
+                >
+                  <Trash2 size={15} /> Очистить
+                </button>
+              </div>
             )}
           </div>
 
@@ -290,6 +310,16 @@ export function WorkspaceView({
         {/* Right: Processing Options & Action */}
         <div className="panel">
           <h3 className="panel-title">Параметры обработки</h3>
+
+          <label className="toggle-row">
+            <span>Автосортировка по имени (0–9)</span>
+            <input
+              type="checkbox"
+              checked={autoSortByName}
+              disabled={processing}
+              onChange={(e) => onToggleAutoSortByName(e.target.checked)}
+            />
+          </label>
 
           {mode === 'focus' ? (
             <>

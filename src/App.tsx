@@ -23,10 +23,18 @@ function detectInitialLayout(): LayoutMode {
   return window.innerWidth < 880 || coarse ? 'mobile' : 'desktop';
 }
 
+function compareByFileName(a: LoadedFrameItem, b: LoadedFrameItem): number {
+  return a.file.name.localeCompare(b.file.name, undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
 export function App() {
   const [mode, setMode] = useState<AppMode>('home');
   const [layout, setLayout] = useState<LayoutMode>(detectInitialLayout);
   const [showCompat, setShowCompat] = useState(false);
+  const [autoSortByName, setAutoSortByName] = useState(true);
 
   const [focusFrames, setFocusFrames] = useState<LoadedFrameItem[]>([]);
   const [hdrFrames, setHdrFrames] = useState<LoadedFrameItem[]>([]);
@@ -84,7 +92,8 @@ export function App() {
     }));
 
     setCurrentFrames((prev) => {
-      const next = [...prev, ...placeholders];
+      const combined = [...prev, ...placeholders];
+      const next = autoSortByName ? combined.sort(compareByFileName) : combined;
       cacheSessionFiles(mode, next.map((x) => x.file));
       return next;
     });
@@ -142,6 +151,25 @@ export function App() {
     setCurrentFrames([]);
     setErrorMsg(null);
     if (mode !== 'home') clearSessionCache(mode);
+  };
+
+  const handleSortByName = () => {
+    setCurrentFrames((prev) => {
+      const next = [...prev].sort(compareByFileName);
+      if (mode !== 'home') cacheSessionFiles(mode, next.map((x) => x.file));
+      return next;
+    });
+  };
+
+  const handleToggleAutoSortByName = (enabled: boolean) => {
+    setAutoSortByName(enabled);
+    if (enabled && mode !== 'home') {
+      setCurrentFrames((prev) => {
+        const next = [...prev].sort(compareByFileName);
+        cacheSessionFiles(mode, next.map((x) => x.file));
+        return next;
+      });
+    }
   };
 
   const handleRun = async () => {
@@ -273,6 +301,9 @@ export function App() {
           onRemoveFrame={handleRemoveFrame}
           onMoveFrame={handleMoveFrame}
           onClearAll={handleClearAll}
+          autoSortByName={autoSortByName}
+          onToggleAutoSortByName={handleToggleAutoSortByName}
+          onSortByName={handleSortByName}
           onChangeFocusOptions={setFocusOptions}
           onChangeHdrOptions={setHdrOptions}
           onRun={handleRun}
