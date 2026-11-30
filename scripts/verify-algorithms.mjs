@@ -329,6 +329,37 @@ async function main() {
     console.log(`  [Tiled Extended HDR vs Non-Tiled] boundaryMAE=${hdrBoundaryMae.toFixed(2)} / 255`);
     assert.ok(hdrBoundaryMae < 4.0, `Tiled HDR boundary MAE too high: ${hdrBoundaryMae}`);
 
+    // Dark Room + Small Bright Lamp test (verifies small lamp isn't blown out to 255)
+    const lrW = 240, lrH = 160;
+    const lampEvs = [-3, -1, 0, 2, 3];
+    const lampFrames = lampEvs.map((ev) => {
+      const rgba = new Uint8ClampedArray(lrW * lrH * 4);
+      const mult = Math.pow(2, ev);
+      for (let y = 0; y < lrH; y++) {
+        for (let x = 0; x < lrW; x++) {
+          const dist = Math.hypot(x - 120, y - 80);
+          const isLamp = dist < 14; // small bright lamp (~1.5% area) inside dark room
+          const tex = 0.72 + 0.28 * Math.sin(x * 0.45) * Math.cos(y * 0.45);
+          const rad = (isLamp ? 6.5 : 0.015) * tex;
+          const lin = rad * mult;
+          const srgb = lin <= 0.0031308 ? 12.92 * lin : 1.055 * Math.pow(Math.min(1, lin), 1 / 2.4) - 0.055;
+          const v = Math.max(0, Math.min(255, Math.round(srgb * 255)));
+          const o = (y * lrW + x) * 4;
+          rgba[o] = v; rgba[o + 1] = v; rgba[o + 2] = v; rgba[o + 3] = 255;
+        }
+      }
+      return { width: lrW, height: lrH, rgba, bitDepth: 8, format: 'TEST', exif: { exposureBias: ev, computedEv: ev } };
+    });
+    const lampRes = await runHdrMerge(
+      lampFrames.length,
+      async (i) => lampFrames[i],
+      { mode: 'extended', autoSortByEv: true, align: false, ghostRemoval: true, toneStrength: 0.45, saturation: 1.0, quality: 'full' }
+    );
+    const lampVarOut = laplacianVariance(lampRes.rgba, lrW, lrH, 114, 74, 12, 12);
+    const lampVarRef = laplacianVariance(lampRes.referenceRgba, lrW, lrH, 114, 74, 12, 12);
+    console.log(`  [Dark Room + Bright Lamp] lampInteriorVar 0EV=${lampVarRef.toFixed(1)} -> HDR=${lampVarOut.toFixed(1)}`);
+    assert.ok(lampVarOut > lampVarRef + 1.0, `Expected bright lamp interior detail to be recovered (got ${lampVarOut})`);
+
     console.log('=== 4. 16-bit TIFF Encoder Verification ===');
     const fRgb = new Float32Array([0.0, 0.5, 1.0, 0.25, 0.75, 0.125]);
     const tiffBytes = encodeTiff16Rgb(2, 1, fRgb);

@@ -34,7 +34,7 @@ const SRGB_TO_LINEAR = srgbToLinearLUT();
 
 const WELL_EXPOSED_LUT = (() => {
   const lut = new Float32Array(256);
-  const twoSigmaSq = 2 * 0.22 * 0.22;
+  const twoSigmaSq = 2 * 0.18 * 0.18;
   for (let i = 0; i < 256; i++) {
     const c = i / 255.0;
     lut[i] = Math.exp(-((c - 0.5) ** 2) / twoSigmaSq);
@@ -122,10 +122,11 @@ function computeGlobalHdrStats(
     }
   }
 
-  // Estimate global scene luminance distribution on downscaled frames
-  const sampleStep = Math.max(1, Math.floor(n / 16000));
+  // Estimate global scene luminance distribution on downscaled frames (including small bright lamps)
+  const sampleStep = Math.max(1, Math.floor(n / 32000));
   const lums: number[] = [];
   let logSum = 0;
+  let maxLum = 0.5;
 
   for (let p = 0; p < n; p += sampleStep) {
     const p4 = p * 4;
@@ -136,11 +137,11 @@ function computeGlobalHdrStats(
       const r8 = rgba[p4], g8 = rgba[p4 + 1], b8 = rgba[p4 + 2];
       const maxC = Math.max(r8, g8, b8) / 255;
       const minC = Math.min(r8, g8, b8) / 255;
-      const mid = (r8 + g8 + b8) / (3 * 255);
-      let w = 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, 1 - Math.abs(2 * mid - 1))));
-      if (i > 0) w *= smoothstep(0.99, 0.85, maxC);
-      if (i < k - 1) w *= smoothstep(0.01, 0.10, minC);
-      w = Math.max(1e-4, w);
+      const mid = Math.round(((r8 + g8 + b8) / (3 * 255)) * 255);
+      let w = WELL_EXPOSED_LUT[mid];
+      if (i > 0) w *= smoothstep(0.96, 0.78, maxC);
+      if (i < k - 1) w *= smoothstep(0.02, 0.12, minC);
+      w = Math.max(1e-5, w);
 
       const invExp = Math.pow(2, -calibratedEvs[i]);
       const lum =
@@ -149,16 +150,18 @@ function computeGlobalHdrStats(
       lumAcc += lum * w;
       wAcc += w;
     }
-    const L = lumAcc / Math.max(1e-4, wAcc);
+    const L = lumAcc / Math.max(1e-5, wAcc);
     lums.push(L);
     logSum += Math.log(1e-4 + L);
+    if (L > maxLum) maxLum = L;
   }
 
   lums.sort((a, b) => a - b);
   const logAvg = Math.exp(logSum / Math.max(1, lums.length));
   const globalKey = 0.24 / Math.max(1e-3, logAvg);
   const p995 = lums[Math.min(lums.length - 1, Math.floor(lums.length * 0.995))] ?? 1.0;
-  const globalWhite = Math.max(2.2, p995 * globalKey * 1.12);
+  // Include true scene peak so small bright lamps in dark rooms never clip to white
+  const globalWhite = Math.max(4.0, p995 * globalKey * 1.15, maxLum * globalKey * 1.05);
 
   return { calibratedEvs, globalKey, globalWhite };
 }
@@ -260,9 +263,14 @@ function mergeMertensNatural(
           WELL_EXPOSED_LUT[srcRgba[p4]] *
           WELL_EXPOSED_LUT[srcRgba[p4 + 1]] *
           WELL_EXPOSED_LUT[srcRgba[p4 + 2]];
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        let clipGuard = 1.0;
+        if (i > 0) clipGuard *= smoothstep(0.96, 0.80, maxC);
+        if (i < k - 1) clipGuard *= smoothstep(0.02, 0.10, minC);
 
         const gFactor = ghost ? ghost[p] : 1.0;
-        rawW[p] = contrast * sat * (exposed + 1e-4) * gFactor + 1e-8;
+        rawW[p] = contrast * sat * (exposed * clipGuard + 1e-5) * gFactor + 1e-8;
       }
 
       // Smooth weight map spatially to eliminate banding on painted interior walls/ceilings
@@ -406,18 +414,18 @@ function mergeExtendedHdr(
 
       const maxC = Math.max(r8, g8, b8) / 255.0;
       const minC = Math.min(r8, g8, b8) / 255.0;
-      const mid = (r8 + g8 + b8) / (3 * 255.0);
+      const midIdx = Math.min(255, Math.max(0, Math.round((r8 + g8 + b8) / 3)));
 
-      // Smooth raised-cosine hat weight (no sudden cutoff cliffs!)
-      let w = 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, 1.0 - Math.abs(2.0 * mid - 1.0))));
-      w = Math.max(0.015, w);
+      // Best-visibility weight: strongly prefers frames where the object is well-exposed (~0.5)
+      // and excludes clipped bright frames so lamps keep full detail from darker frames
+      let w = WELL_EXPOSED_LUT[midIdx];
       if (!isDarkest) {
-        w *= smoothstep(0.995, 0.84, maxC);
+        w *= smoothstep(0.96, 0.78, maxC);
       }
       if (!isBrightest) {
-        w *= smoothstep(0.005, 0.12, minC);
+        w *= smoothstep(0.02, 0.12, minC);
       }
-      w = Math.max(1e-4, w);
+      w = Math.max(1e-5, w);
       if (ghost) w *= ghost[p];
 
       radiance[p3] += SRGB_TO_LINEAR[r8] * invExposure * w;
@@ -469,9 +477,10 @@ function mergeExtendedHdr(
 
   const strength = Math.min(1, Math.max(0, options.toneStrength));
   const satControl = Math.min(1.5, Math.max(0.75, options.saturation));
-  // Gentle Lightroom-style base compression (0.45 default -> ~0.68 base slope, preserving natural depth)
-  const baseCompression = 1.0 - 0.42 * strength;
-  const detailBoost = 1.0 + 0.16 * strength;
+  // Asymmetric Lightroom-style base compression: pulls highlights (lamps/windows) down further than midtones
+  const shadowSlope = 1.0 - 0.42 * strength;
+  const highlightSlope = 1.0 - 0.62 * strength;
+  const detailBoost = 1.0 + 0.18 * strength;
   const whiteSq = stats.globalWhite * stats.globalWhite;
 
   const floatRgb = new Float32Array(n * 3);
@@ -483,8 +492,9 @@ function mergeExtendedHdr(
     const base = baseLogArr[p];
     const detail = logL - base;
 
-    // Compress smooth illumination base while keeping architectural detail crisp & halo-free
-    const outLogL = base * baseCompression + detail * detailBoost;
+    // Compress smooth illumination base while keeping architectural & lamp detail crisp & halo-free
+    const compressedBase = base > 0 ? base * highlightSlope : base * shadowSlope;
+    const outLogL = compressedBase + detail * detailBoost;
     const compressedL = Math.max(0, Math.pow(10, outLogL) - 1e-4);
 
     // Smooth Filmic/Reinhard shoulder rolloff using global scene white point

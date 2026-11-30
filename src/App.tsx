@@ -130,7 +130,7 @@ export function App() {
 
     setCurrentFrames((prev) => {
       const combined = [...prev, ...placeholders];
-      const next = autoSortByName ? combined.sort(compareByFileName) : combined;
+      const next = mode === 'focus' && autoSortByName ? combined.sort(compareByFileName) : combined;
       cacheSessionFiles(mode, next.map((x) => x.file));
       return next;
     });
@@ -200,7 +200,7 @@ export function App() {
 
   const handleToggleAutoSortByName = (enabled: boolean) => {
     setAutoSortByName(enabled);
-    if (enabled && mode !== 'home') {
+    if (enabled && mode === 'focus') {
       setCurrentFrames((prev) => {
         const next = [...prev].sort(compareByFileName);
         cacheSessionFiles(mode, next.map((x) => x.file));

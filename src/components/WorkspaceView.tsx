@@ -115,7 +115,7 @@ export function WorkspaceView({
             </h2>
             {frames.length > 0 && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {frames.length >= 2 && (
+                {mode === 'focus' && frames.length >= 2 && (
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -311,15 +311,17 @@ export function WorkspaceView({
         <div className="panel">
           <h3 className="panel-title">Параметры обработки</h3>
 
-          <label className="toggle-row">
-            <span>Автосортировка по имени (0–9)</span>
-            <input
-              type="checkbox"
-              checked={autoSortByName}
-              disabled={processing}
-              onChange={(e) => onToggleAutoSortByName(e.target.checked)}
-            />
-          </label>
+          {mode === 'focus' && (
+            <label className="toggle-row">
+              <span>Автосортировка по имени (0–9)</span>
+              <input
+                type="checkbox"
+                checked={autoSortByName}
+                disabled={processing}
+                onChange={(e) => onToggleAutoSortByName(e.target.checked)}
+              />
+            </label>
+          )}
 
           {mode === 'focus' ? (
             <>
