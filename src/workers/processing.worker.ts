@@ -12,6 +12,11 @@ import type {
 export type WorkerRequest =
   | {
       id: string;
+      type: 'PRELOAD';
+      opencvUrl?: string;
+    }
+  | {
+      id: string;
       type: 'FOCUS_STACK';
       files: File[];
       options: FocusStackOptions;
@@ -38,6 +43,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const req = event.data;
   try {
     await getOpenCV(req.opencvUrl);
+    if (req.type === 'PRELOAD') {
+      return;
+    }
 
     if (req.type === 'FOCUS_STACK') {
       const result = await runFocusStack(

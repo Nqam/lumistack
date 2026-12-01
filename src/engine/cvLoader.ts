@@ -139,32 +139,23 @@ export function floatRgbToMat32FC3(cv: CV, rgb: Float32Array, width: number, hei
 /**
  * Converts CV_32FC3 [0..1] Mat into RGBA Uint8ClampedArray [0..255].
  */
-export function mat32FC3ToRgba(cv: CV, mat32f3: CV): Uint8ClampedArray {
-  const clamped = new cv.Mat();
-  const mat8u3 = new cv.Mat();
-  const mat8u4 = new cv.Mat();
-  try {
-    // Clamp [0, 1] safely before 8-bit conversion
-    const rows = mat32f3.rows;
-    const cols = mat32f3.cols;
-    const srcData: Float32Array = mat32f3.data32F;
-    const out = new Uint8ClampedArray(rows * cols * 4);
-    for (let i = 0, p = 0; i < rows * cols; i++, p += 3) {
-      const o = i * 4;
-      const r = srcData[p] * 255.0;
-      const g = srcData[p + 1] * 255.0;
-      const b = srcData[p + 2] * 255.0;
-      out[o] = r < 0 ? 0 : r > 255 ? 255 : Math.round(r);
-      out[o + 1] = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
-      out[o + 2] = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
-      out[o + 3] = 255;
-    }
-    return out;
-  } finally {
-    clamped.delete();
-    mat8u3.delete();
-    mat8u4.delete();
+export function mat32FC3ToRgba(_cv: CV, mat32f3: CV): Uint8ClampedArray {
+  // Clamp [0, 1] safely before 8-bit conversion
+  const rows = mat32f3.rows;
+  const cols = mat32f3.cols;
+  const srcData: Float32Array = mat32f3.data32F;
+  const out = new Uint8ClampedArray(rows * cols * 4);
+  for (let i = 0, p = 0; i < rows * cols; i++, p += 3) {
+    const o = i * 4;
+    const r = srcData[p] * 255.0;
+    const g = srcData[p + 1] * 255.0;
+    const b = srcData[p + 2] * 255.0;
+    out[o] = r < 0 ? 0 : r > 255 ? 255 : Math.round(r);
+    out[o + 1] = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
+    out[o + 2] = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
+    out[o + 3] = 255;
   }
+  return out;
 }
 
 /**

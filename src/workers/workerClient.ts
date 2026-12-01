@@ -74,6 +74,18 @@ export class ProcessingClient {
     return new URL(`${base}vendor/opencv.js`, window.location.href).href;
   }
 
+  /**
+   * Pre-warms OpenCV WASM in the background worker so processing starts immediately.
+   */
+  preload(): void {
+    const worker = this.ensureWorker();
+    worker.postMessage({
+      id: 'preload',
+      type: 'PRELOAD',
+      opencvUrl: this.getOpenCvUrl(),
+    } satisfies WorkerRequest);
+  }
+
   runFocusStack(
     files: File[],
     options: FocusStackOptions,

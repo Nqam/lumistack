@@ -1,13 +1,15 @@
 import {
   getOpenCV,
   MatScope,
-  mat32FC3ToFloatRgb,
-  mat32FC3ToRgba,
-  rgbaToMat32FC3,
   type CV,
 } from './cvLoader';
 import { alignExposureStackFromFrames, shiftMatToCommonROI } from './alignment';
 import { estimateMeanLuminanceEv } from './decoder';
+import {
+  applyGuidedFilter,
+  boxBlurRgb3,
+  createGuidedFilterContext,
+} from './guidedFilter';
 import {
   assessMemoryPlan,
   buildTileGrid,
@@ -50,17 +52,6 @@ function linearToSrgbChannel(v: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
-}
-
-function choosePyramidLevels(width: number, height: number): number {
-  const minSide = Math.min(width, height);
-  let levels = 1;
-  let s = minSide;
-  while (s >= 16 && levels < 7) {
-    s = Math.floor(s / 2);
-    levels++;
-  }
-  return Math.max(3, levels);
 }
 
 interface GlobalHdrStats {
@@ -210,11 +201,13 @@ function computeGhostWeight(
 }
 
 /**
- * Natural HDR via Mertens Exposure Fusion (2007) tuned for clean interior photography:
- * Gaussian-smoothed weight maps prevent wall/ceiling banding, balanced weights preserve natural color.
+ * Natural HDR via Two-Scale Guided Filter Exposure Fusion (Li, Kang, Hu 2013):
+ * - Separates each exposure into smooth Base (illumination) and crisp Detail (texture).
+ * - Uses edge-preserving Guided Filtering on luminance-based weights so flat walls/sky
+ *   have zero blotches/banding while bright lamps/windows keep crisp edges with zero halos.
+ * - Soft highlight shoulder prevents blown-out patches (засветы) and pyramid overshoot.
  */
-function mergeMertensNatural(
-  cv: CV,
+function mergeNaturalGuidedFusion(
   framesRgba: Uint8ClampedArray[],
   evValues: number[],
   refIdx: number,
@@ -224,152 +217,146 @@ function mergeMertensNatural(
 ): { rgba: Uint8ClampedArray; floatRgb: Float32Array } {
   const n = width * height;
   const k = framesRgba.length;
-  const levels = choosePyramidLevels(width, height);
 
-  const weightMaps: Float32Array[] = [];
-  const weightSum = new Float32Array(n);
+  const baseRadius = Math.max(8, Math.min(24, Math.round(Math.min(width, height) / 18)));
+  const detailRadius = Math.max(3, Math.min(6, Math.round(Math.min(width, height) / 40)));
+  const decompRadius = Math.max(6, Math.min(14, Math.round(Math.min(width, height) / 24)));
+
+  const baseWeights: Float32Array[] = new Array(k);
+  const detailWeights: Float32Array[] = new Array(k);
+  const baseWeightSum = new Float32Array(n);
+  const detailWeightSum = new Float32Array(n);
+
+  const lumGuide = new Float32Array(n);
+  const rawW = new Float32Array(n);
 
   for (let i = 0; i < k; i++) {
-    const scope = new MatScope();
-    try {
-      const mat32f3 = scope.track(rgbaToMat32FC3(cv, framesRgba[i], width, height));
-      const gray = scope.track(new cv.Mat());
-      cv.cvtColor(mat32f3, gray, cv.COLOR_RGB2GRAY);
-      const lap = scope.track(new cv.Mat());
-      cv.Laplacian(gray, lap, cv.CV_32F, 3);
-      const lapData: Float32Array = lap.data32F;
+    const srcRgba = framesRgba[i];
+    const ghost =
+      ghostRemoval && i !== refIdx
+        ? computeGhostWeight(srcRgba, framesRgba[refIdx], evValues[i] - evValues[refIdx], width, height)
+        : null;
 
-      const rgbData: Float32Array = mat32f3.data32F;
-      const ghost =
-        ghostRemoval && i !== refIdx
-          ? computeGhostWeight(framesRgba[i], framesRgba[refIdx], evValues[i] - evValues[refIdx], width, height)
-          : null;
+    // 1. Extract luminance guide [0..1]
+    for (let p = 0, p4 = 0; p < n; p++, p4 += 4) {
+      lumGuide[p] = (0.2126 * srcRgba[p4] + 0.7152 * srcRgba[p4 + 1] + 0.0722 * srcRgba[p4 + 2]) / 255.0;
+    }
 
-      const rawW = new Float32Array(n);
-      const srcRgba = framesRgba[i];
+    // 2. Compute initial visibility weight: saliency (Laplacian contrast) * luminance well-exposedness * clipGuard
+    for (let y = 0; y < height; y++) {
+      const yUp = y > 0 ? y - 1 : 0;
+      const yDn = y + 1 < height ? y + 1 : height - 1;
+      const row = y * width;
+      const upRow = yUp * width;
+      const dnRow = yDn * width;
+      for (let x = 0; x < width; x++) {
+        const xL = x > 0 ? x - 1 : 0;
+        const xR = x + 1 < width ? x + 1 : width - 1;
+        const p = row + x;
+        const p4 = p * 4;
 
-      for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
-        const r = rgbData[p3];
-        const g = rgbData[p3 + 1];
-        const b = rgbData[p3 + 2];
-
-        const contrast = Math.sqrt(Math.abs(lapData[p]) + 1e-4);
-        const mean = (r + g + b) / 3.0;
-        const sat = Math.pow(
-          Math.sqrt(((r - mean) ** 2 + (g - mean) ** 2 + (b - mean) ** 2) / 3.0) + 0.05,
-          0.25
+        const lap = Math.abs(
+          lumGuide[row + xL] + lumGuide[row + xR] + lumGuide[upRow + x] + lumGuide[dnRow + x] - 4.0 * lumGuide[p]
         );
-        const exposed =
-          WELL_EXPOSED_LUT[srcRgba[p4]] *
-          WELL_EXPOSED_LUT[srcRgba[p4 + 1]] *
-          WELL_EXPOSED_LUT[srcRgba[p4 + 2]];
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
+        const contrast = Math.pow(lap + 0.04, 0.35);
+
+        const lumIdx = Math.min(255, Math.max(0, Math.round(lumGuide[p] * 255.0)));
+        const exposed = WELL_EXPOSED_LUT[lumIdx];
+
+        const maxC = Math.max(srcRgba[p4], srcRgba[p4 + 1], srcRgba[p4 + 2]) / 255.0;
+        const minC = Math.min(srcRgba[p4], srcRgba[p4 + 1], srcRgba[p4 + 2]) / 255.0;
         let clipGuard = 1.0;
-        if (i > 0) clipGuard *= smoothstep(0.96, 0.80, maxC);
+        if (i > 0) clipGuard *= smoothstep(0.95, 0.76, maxC);
         if (i < k - 1) clipGuard *= smoothstep(0.02, 0.10, minC);
 
         const gFactor = ghost ? ghost[p] : 1.0;
-        rawW[p] = contrast * sat * (exposed * clipGuard + 1e-5) * gFactor + 1e-8;
+        rawW[p] = contrast * (exposed * clipGuard + 1e-4) * gFactor + 1e-6;
       }
-
-      // Smooth weight map spatially to eliminate banding on painted interior walls/ceilings
-      const wMat = scope.track(cv.matFromArray(height, width, cv.CV_32F, rawW));
-      const wSmooth = scope.track(new cv.Mat());
-      cv.GaussianBlur(wMat, wSmooth, new cv.Size(5, 5), 1.2);
-      const sData = new Float32Array(wSmooth.data32F);
-      for (let p = 0; p < n; p++) {
-        const v = Math.max(1e-8, sData[p]);
-        sData[p] = v;
-        weightSum[p] += v;
-      }
-      weightMaps.push(sData);
-    } finally {
-      scope.dispose();
     }
+
+    // 3. Edge-aware Guided Filter refinement at Base (large) and Detail (fine) scales
+    const gfBase = createGuidedFilterContext(lumGuide, width, height, baseRadius, 0.25);
+    const wB = new Float32Array(n);
+    applyGuidedFilter(gfBase, rawW, wB);
+
+    const gfDetail = createGuidedFilterContext(lumGuide, width, height, detailRadius, 1e-4);
+    const wD = new Float32Array(n);
+    applyGuidedFilter(gfDetail, rawW, wD);
+
+    for (let p = 0; p < n; p++) {
+      const vb = Math.max(1e-6, wB[p]);
+      const vd = Math.max(1e-6, wD[p]);
+      wB[p] = vb;
+      wD[p] = vd;
+      baseWeightSum[p] += vb;
+      detailWeightSum[p] += vd;
+    }
+
+    baseWeights[i] = wB;
+    detailWeights[i] = wD;
   }
 
   for (let i = 0; i < k; i++) {
-    const w = weightMaps[i];
+    const wB = baseWeights[i];
+    const wD = detailWeights[i];
     for (let p = 0; p < n; p++) {
-      w[p] /= weightSum[p];
+      wB[p] /= baseWeightSum[p];
+      wD[p] /= detailWeightSum[p];
     }
   }
 
-  const accumLap: CV[] = [];
-  try {
-    let lw = width;
-    let lh = height;
-    for (let l = 0; l < levels; l++) {
-      accumLap.push(cv.Mat.zeros(lh, lw, cv.CV_32FC3));
-      lw = Math.ceil(lw / 2);
-      lh = Math.ceil(lh / 2);
+  // 4. Two-Scale Base + Detail Fusion
+  const outRgb = new Float32Array(n * 3);
+  const imgRgb = new Float32Array(n * 3);
+  const baseRgb = new Float32Array(n * 3);
+
+  for (let i = 0; i < k; i++) {
+    const srcRgba = framesRgba[i];
+    for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
+      imgRgb[p3] = srcRgba[p4] / 255.0;
+      imgRgb[p3 + 1] = srcRgba[p4 + 1] / 255.0;
+      imgRgb[p3 + 2] = srcRgba[p4 + 2] / 255.0;
     }
 
-    for (let i = 0; i < k; i++) {
-      const scope = new MatScope();
-      try {
-        const img32 = scope.track(rgbaToMat32FC3(cv, framesRgba[i], width, height));
-        const gaussImg: CV[] = [img32];
-        for (let l = 1; l < levels; l++) {
-          const down = scope.track(new cv.Mat());
-          cv.pyrDown(gaussImg[l - 1], down);
-          gaussImg.push(down);
-        }
+    boxBlurRgb3(imgRgb, width, height, decompRadius, baseRgb);
 
-        const lapImg: CV[] = [];
-        for (let l = 0; l < levels - 1; l++) {
-          const up = scope.track(new cv.Mat());
-          cv.pyrUp(gaussImg[l + 1], up, gaussImg[l].size());
-          const diff = scope.track(new cv.Mat());
-          cv.subtract(gaussImg[l], up, diff);
-          lapImg.push(diff);
-        }
-        lapImg.push(gaussImg[levels - 1]);
-
-        let wCur = scope.track(cv.matFromArray(height, width, cv.CV_32F, weightMaps[i]));
-        for (let l = 0; l < levels; l++) {
-          if (l > 0) {
-            const wDown = scope.track(new cv.Mat());
-            cv.pyrDown(wCur, wDown);
-            wCur = wDown;
-          }
-          const wData: Float32Array = wCur.data32F;
-          const lapData: Float32Array = lapImg[l].data32F;
-          const accData: Float32Array = accumLap[l].data32F;
-          for (let p = 0, p3 = 0; p < wData.length; p++, p3 += 3) {
-            const wt = wData[p];
-            accData[p3] += lapData[p3] * wt;
-            accData[p3 + 1] += lapData[p3 + 1] * wt;
-            accData[p3 + 2] += lapData[p3 + 2] * wt;
-          }
-        }
-      } finally {
-        scope.dispose();
-      }
+    const wB = baseWeights[i];
+    const wD = detailWeights[i];
+    for (let p = 0, p3 = 0; p < n; p++, p3 += 3) {
+      const wb = wB[p];
+      const wd = wD[p];
+      const br = baseRgb[p3];
+      const bg = baseRgb[p3 + 1];
+      const bb = baseRgb[p3 + 2];
+      outRgb[p3] += wb * br + wd * (imgRgb[p3] - br);
+      outRgb[p3 + 1] += wb * bg + wd * (imgRgb[p3 + 1] - bg);
+      outRgb[p3 + 2] += wb * bb + wd * (imgRgb[p3 + 2] - bb);
     }
-
-    const recScope = new MatScope();
-    try {
-      let current = recScope.track(accumLap[levels - 1].clone());
-      for (let l = levels - 2; l >= 0; l--) {
-        const up = recScope.track(new cv.Mat());
-        cv.pyrUp(current, up, accumLap[l].size());
-        const next = recScope.track(new cv.Mat());
-        cv.add(up, accumLap[l], next);
-        current = next;
-      }
-
-      return {
-        rgba: mat32FC3ToRgba(cv, current),
-        floatRgb: mat32FC3ToFloatRgb(current),
-      };
-    } finally {
-      recScope.dispose();
-    }
-  } finally {
-    for (const m of accumLap) m.delete();
   }
+
+  // 5. Soft highlight shoulder + clamp to [0, 1]
+  const rgba = new Uint8ClampedArray(n * 4);
+  for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
+    let r = outRgb[p3];
+    let g = outRgb[p3 + 1];
+    let b = outRgb[p3 + 2];
+    if (r > 0.90) r = 0.90 + (r - 0.90) / (1.0 + (r - 0.90) * 3.0);
+    if (g > 0.90) g = 0.90 + (g - 0.90) / (1.0 + (g - 0.90) * 3.0);
+    if (b > 0.90) b = 0.90 + (b - 0.90) / (1.0 + (b - 0.90) * 3.0);
+    r = r < 0 ? 0 : r > 1 ? 1 : r;
+    g = g < 0 ? 0 : g > 1 ? 1 : g;
+    b = b < 0 ? 0 : b > 1 ? 1 : b;
+
+    outRgb[p3] = r;
+    outRgb[p3 + 1] = g;
+    outRgb[p3 + 2] = b;
+    rgba[p4] = Math.round(r * 255);
+    rgba[p4 + 1] = Math.round(g * 255);
+    rgba[p4 + 2] = Math.round(b * 255);
+    rgba[p4 + 3] = 255;
+  }
+
+  return { rgba, floatRgb: outRgb };
 }
 
 /**
@@ -560,7 +547,13 @@ export async function runHdrMerge(
 
   onProgress?.({ stage: 'Анализ EXIF и расчёт EV', percent: 8 });
   const rawEvs: number[] = [];
-  const rawSmallFrames: Uint8ClampedArray[] = [];
+  const rawSmallFrames: Array<{
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+    exif: DecodedFrame['exif'];
+    rawExifDataUrl?: string;
+  }> = [];
   let fullW = 0;
   let fullH = 0;
   for (let i = 0; i < frameCount; i++) {
@@ -580,7 +573,13 @@ export async function runHdrMerge(
     }
     const ev = f.exif.computedEv ?? estimateMeanLuminanceEv(f.rgba);
     rawEvs.push(ev);
-    rawSmallFrames.push(f.rgba);
+    rawSmallFrames.push({
+      rgba: f.rgba,
+      width: f.width,
+      height: f.height,
+      exif: f.exif,
+      rawExifDataUrl: f.rawExifDataUrl,
+    });
   }
 
   // Sort darkest -> brightest if enabled
@@ -593,27 +592,19 @@ export async function runHdrMerge(
   const relEvs = sortedEvs.map((v) => Number((v - medianEv).toFixed(2)));
   const refSortedIdx = Math.floor(indices.length / 2);
 
-  let refExif: DecodedFrame['exif'] | undefined;
-  let refRawExifDataUrl: string | undefined;
-  const smallRegFrames = indices.map((orig) => rawSmallFrames[orig]);
+  const sortedSmall = indices.map((orig) => rawSmallFrames[orig]);
   rawSmallFrames.length = 0;
+  const refExif = sortedSmall[refSortedIdx]?.exif;
+  const refRawExifDataUrl = sortedSmall[refSortedIdx]?.rawExifDataUrl;
+  const smallRegFrames = sortedSmall.map((s) => s.rgba);
 
   onProgress?.({ stage: 'Выравнивание кадров (Ward MTB)', percent: 18 });
   const alignment = await alignExposureStackFromFrames(
     cv,
     frameCount,
     async (sortedPos) => {
-      const f = await getDecodedFrame(indices[sortedPos], regDecodeMaxDim);
-      const origW = f.originalWidth ?? f.width;
-      const origH = f.originalHeight ?? f.height;
-      const targetScale = maxDim ? Math.min(1, maxDim / Math.max(origW, origH)) : 1;
-      const fw = Math.max(1, Math.round(origW * targetScale));
-      const fh = Math.max(1, Math.round(origH * targetScale));
-      if (sortedPos === refSortedIdx) {
-        refExif = f.exif;
-        refRawExifDataUrl = f.rawExifDataUrl;
-      }
-      return { rgba: f.rgba, width: f.width, height: f.height, fullWidth: fw, fullHeight: fh };
+      const s = sortedSmall[sortedPos];
+      return { rgba: s.rgba, width: s.width, height: s.height, fullWidth: fullW, fullHeight: fullH };
     },
     refSortedIdx,
     options.align,
@@ -625,6 +616,7 @@ export async function runHdrMerge(
       });
     }
   );
+  sortedSmall.length = 0;
 
   // Compute global EV calibration & scene luminance stats on downscaled frames before freeing them
   const globalStats = computeGlobalHdrStats(smallRegFrames, sortedEvs, refSortedIdx);
@@ -637,9 +629,17 @@ export async function runHdrMerge(
   }
 
   let referenceRgba: Uint8ClampedArray | null = null;
+  const canCacheAllRoi = roi.width * roi.height * 4 * frameCount <= 96_000_000;
+  const alignedCache: Array<Uint8ClampedArray | undefined> | null = canCacheAllRoi
+    ? new Array(frameCount)
+    : null;
+
   const getAlignedRoiFrame = async (sIdx: number): Promise<Uint8ClampedArray> => {
     if (sIdx === refSortedIdx && referenceRgba) {
       return referenceRgba;
+    }
+    if (alignedCache?.[sIdx]) {
+      return alignedCache[sIdx]!;
     }
     const f = await getDecodedFrame(indices[sIdx], maxDim);
     const scope = new MatScope();
@@ -650,6 +650,9 @@ export async function runHdrMerge(
       const buf = new Uint8ClampedArray(shifted.data);
       if (sIdx === refSortedIdx) {
         referenceRgba = buf;
+      }
+      if (alignedCache) {
+        alignedCache[sIdx] = buf;
       }
       return buf;
     } finally {
@@ -664,7 +667,7 @@ export async function runHdrMerge(
 
   const mergeRegion = (regionFrames: Uint8ClampedArray[], w: number, h: number) => {
     if (options.mode === 'natural') {
-      return mergeMertensNatural(cv, regionFrames, relEvs, refSortedIdx, w, h, options.ghostRemoval);
+      return mergeNaturalGuidedFusion(regionFrames, relEvs, refSortedIdx, w, h, options.ghostRemoval);
     }
     return mergeExtendedHdr(cv, regionFrames, globalStats, refSortedIdx, w, h, options);
   };
@@ -684,7 +687,7 @@ export async function runHdrMerge(
     onProgress?.({
       stage:
         options.mode === 'natural'
-          ? 'Естественное слияние экспозиций (Mertens)'
+          ? 'Естественное слияние экспозиций (Guided Fusion)'
           : 'Сборка 32-bit HDR и Bilateral Tone Mapping',
       percent: 64,
     });

@@ -7,6 +7,7 @@ import {
   type CV,
 } from './cvLoader';
 import { alignFocusStackFromFrames, warpMatToCommonROI } from './alignment';
+import { applyGuidedFilter, createGuidedFilterContext } from './guidedFilter';
 import {
   assessMemoryPlan,
   buildTileGrid,
@@ -76,6 +77,7 @@ function reconstructFromLaplacianPyramid(cv: CV, lap: CV[], scope: MatScope): CV
 
 function fastPow(x: number, power: number): number {
   if (power === 1.5) return x * Math.sqrt(x);
+  if (power === 2.0) return x * x;
   if (power === 2.5) return x * x * Math.sqrt(x);
   if (power === 3.0) return x * x * x;
   if (power === 3.5) {
@@ -98,14 +100,23 @@ function fastPow(x: number, power: number): number {
     const x2 = x * x;
     return x2 * x2 * x * Math.sqrt(x);
   }
+  if (power === 6.0) {
+    const x3 = x * x * x;
+    return x3 * x3;
+  }
+  if (power === 7.0) {
+    const x3 = x * x * x;
+    return x3 * x3 * x;
+  }
   return Math.pow(x, power);
 }
 
 /**
- * Computes smoothed 1-channel focus energy CV_32FC1 for a pyramid level (Laplacian + Sobel gradient).
- * Uses direct TypedArray loops to avoid cv.split / 3x cv.absdiff allocations.
+ * Computes macro-tuned 1-channel focus energy CV_32FC1 for a pyramid level:
+ * Sum-Modified-Laplacian (SML: |d²I/dx²| + |d²I/dy²|, never cancels on thin insect hairs/bristles)
+ * + normalized luminance Tenengrad gradient, preventing chromatic bokeh noise from stealing focus.
  */
-function computeLevelEnergy(cv: CV, lapLevel: CV, gaussLevel: CV, isBase: boolean, scope: MatScope): CV {
+function computeLevelEnergy(cv: CV, _lapLevel: CV, gaussLevel: CV, isBase: boolean, scope: MatScope): CV {
   const gray = scope.track(new cv.Mat());
   cv.cvtColor(gaussLevel, gray, cv.COLOR_RGB2GRAY);
 
@@ -114,31 +125,89 @@ function computeLevelEnergy(cv: CV, lapLevel: CV, gaussLevel: CV, isBase: boolea
   cv.Sobel(gray, gx, cv.CV_32F, 1, 0, 3);
   cv.Sobel(gray, gy, cv.CV_32F, 0, 1, 3);
 
-  const rows = lapLevel.rows;
-  const cols = lapLevel.cols;
+  const rows = gaussLevel.rows;
+  const cols = gaussLevel.cols;
   const n = rows * cols;
+  const gData: Float32Array = gray.data32F;
   const gxData: Float32Array = gx.data32F;
   const gyData: Float32Array = gy.data32F;
   const rawEnergy = new Float32Array(n);
 
   if (isBase) {
     for (let p = 0; p < n; p++) {
-      rawEnergy[p] = Math.abs(gxData[p]) + Math.abs(gyData[p]);
+      const norm = 1.0 / (gData[p] + 0.12);
+      const grad = Math.hypot(gxData[p], gyData[p]);
+      rawEnergy[p] = grad * norm;
     }
   } else {
-    const lapData: Float32Array = lapLevel.data32F;
-    for (let p = 0, p3 = 0; p < n; p++, p3 += 3) {
-      const lapMag =
-        Math.abs(lapData[p3]) + Math.abs(lapData[p3 + 1]) + Math.abs(lapData[p3 + 2]);
-      const gradMag = Math.abs(gxData[p]) + Math.abs(gyData[p]);
-      rawEnergy[p] = lapMag + 0.35 * gradMag;
+    for (let y = 0; y < rows; y++) {
+      const yUp = y > 0 ? y - 1 : 0;
+      const yDn = y + 1 < rows ? y + 1 : rows - 1;
+      const rowOff = y * cols;
+      const upOff = yUp * cols;
+      const dnOff = yDn * cols;
+      for (let x = 0; x < cols; x++) {
+        const xL = x > 0 ? x - 1 : 0;
+        const xR = x + 1 < cols ? x + 1 : cols - 1;
+        const p = rowOff + x;
+        const c2 = 2.0 * gData[p];
+        // Modified Laplacian: |d2x| + |d2y| (preserves thin hairs & diagonal bristles)
+        const d2x = Math.abs(gData[rowOff + xL] - c2 + gData[rowOff + xR]);
+        const d2y = Math.abs(gData[upOff + x] - c2 + gData[dnOff + x]);
+        const sml = d2x + d2y;
+        const grad = Math.hypot(gxData[p], gyData[p]);
+        const norm = 1.0 / (gData[p] + 0.12);
+        rawEnergy[p] = (sml + 0.45 * grad) * norm;
+      }
     }
   }
 
   const combined = scope.track(cv.matFromArray(rows, cols, cv.CV_32F, rawEnergy));
   const smooth = scope.track(new cv.Mat());
-  cv.GaussianBlur(combined, smooth, new cv.Size(5, 5), 1.3);
+  cv.GaussianBlur(combined, smooth, new cv.Size(5, 5), 1.15);
   return smooth;
+}
+
+/**
+ * Spatial neighborhood consistency filter (inspired by PetteriAimonen/focus-stack):
+ * removes isolated wrong-frame speckles caused by bokeh noise or specular glints on insect chitin.
+ */
+function applyConsistencyFilter(
+  winners: Uint16Array,
+  frameCount: number,
+  width: number,
+  height: number,
+  radius = 2
+): Uint16Array {
+  if (width < 8 || height < 8 || frameCount <= 1) return winners;
+  const out = new Uint16Array(winners);
+  const counts = new Uint16Array(frameCount);
+  const winArea = (2 * radius + 1) * (2 * radius + 1);
+  const minConsensus = Math.floor(winArea * 0.28);
+
+  for (let y = radius; y < height - radius; y++) {
+    for (let x = radius; x < width - radius; x++) {
+      counts.fill(0);
+      let bestIdx = winners[y * width + x];
+      let bestCnt = 0;
+      for (let dy = -radius; dy <= radius; dy++) {
+        const row = (y + dy) * width;
+        for (let dx = -radius; dx <= radius; dx++) {
+          const idx = winners[row + x + dx];
+          const c = ++counts[idx];
+          if (c > bestCnt) {
+            bestCnt = c;
+            bestIdx = idx;
+          }
+        }
+      }
+      const centerIdx = winners[y * width + x];
+      if (counts[centerIdx] < minConsensus && bestIdx !== centerIdx) {
+        out[y * width + x] = bestIdx;
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -207,16 +276,8 @@ async function fuseStackStreaming(
         const scope = new MatScope();
         try {
           const mat = scope.track(rgbaToMat32FC3(cv, frameRgba, width, height));
-          const gray = scope.track(new cv.Mat());
-          cv.cvtColor(mat, gray, cv.COLOR_RGB2GRAY);
-          const lap = scope.track(new cv.Mat());
-          cv.Laplacian(gray, lap, cv.CV_32F, 3);
-          const absLap = scope.track(new cv.Mat());
-          cv.absdiff(lap, scope.track(cv.Mat.zeros(height, width, cv.CV_32F)), absLap);
-          const smooth = scope.track(new cv.Mat());
-          const k = (options.smoothRadius ?? 3) * 2 + 3;
-          cv.GaussianBlur(absLap, smooth, new cv.Size(k, k), 2.0);
-          const data: Float32Array = smooth.data32F;
+          const energy = computeLevelEnergy(cv, mat, mat, false, scope);
+          const data: Float32Array = energy.data32F;
           for (let p = 0; p < data.length; p++) {
             if (data[p] > maxScore[p]) {
               maxScore[p] = data[p];
@@ -229,6 +290,7 @@ async function fuseStackStreaming(
         donePasses++;
         onFrameDone?.(donePasses, totalPasses);
       }
+      dmapWinners = applyConsistencyFilter(dmapWinners, frameCount, width, height, 2);
     }
 
     for (let i = 0; i < frameCount; i++) {
@@ -239,14 +301,23 @@ async function fuseStackStreaming(
         const { gauss, lap } = buildLaplacianPyramid(cv, mat32f3, levels, scope);
 
         if (options.algorithm === 'dmap' && dmapWinners) {
-          // Binary winner mask for frame i -> Gaussian-smoothed weight pyramid
+          // Edge-aware Guided Filter smoothing on winner mask so insect hairs/antennae stay halo-free
           const maskData = new Float32Array(width * height);
           for (let p = 0; p < maskData.length; p++) {
             maskData[p] = dmapWinners[p] === i ? 1.0 : 0.0;
           }
-          const maskMat = scope.track(cv.matFromArray(height, width, cv.CV_32F, maskData));
-          const smoothMask = scope.track(new cv.Mat());
-          cv.GaussianBlur(maskMat, smoothMask, new cv.Size(11, 11), 3.0);
+          const grayGuide = scope.track(new cv.Mat());
+          cv.cvtColor(mat32f3, grayGuide, cv.COLOR_RGB2GRAY);
+          const gfCtx = createGuidedFilterContext(
+            grayGuide.data32F,
+            width,
+            height,
+            Math.max(3, (options.smoothRadius ?? 3) + 2),
+            0.02
+          );
+          const guidedData = new Float32Array(width * height);
+          applyGuidedFilter(gfCtx, maskData, guidedData);
+          const smoothMask = scope.track(cv.matFromArray(height, width, cv.CV_32F, guidedData));
 
           let wMask = smoothMask;
           for (let l = 0; l < levels; l++) {
@@ -260,7 +331,7 @@ async function fuseStackStreaming(
             const accLData: Float32Array = accumLap[l].data32F;
             const accWData: Float32Array = accumWeight[l].data32F;
             for (let p = 0, p3 = 0; p < wData.length; p++, p3 += 3) {
-              const wt = wData[p];
+              const wt = Math.max(1e-5, wData[p]);
               accLData[p3] += lapData[p3] * wt;
               accLData[p3 + 1] += lapData[p3 + 1] * wt;
               accLData[p3 + 2] += lapData[p3 + 2] * wt;
@@ -272,7 +343,7 @@ async function fuseStackStreaming(
             bestFrameIndex.set(dmapWinners);
           }
         } else {
-          // 'pyramid' mode: Power-weighted energy fusion per pyramid level
+          // 'pyramid' mode: High-selectivity SML+Tenengrad power-weighted fusion per pyramid level
           for (let l = 0; l < levels; l++) {
             const isBase = l === levels - 1;
             const energy = computeLevelEnergy(cv, lap[l], gauss[l], isBase, scope);
@@ -280,7 +351,7 @@ async function fuseStackStreaming(
             const lapData: Float32Array = lap[l].data32F;
             const accLData: Float32Array = accumLap[l].data32F;
             const accWData: Float32Array = accumWeight[l].data32F;
-            const power = isBase ? 1.5 : Math.max(2.5, 5.5 - l * 0.5);
+            const power = isBase ? 2.5 : Math.max(4.0, 7.0 - l * 0.65);
 
             if (l === 0) {
               for (let p = 0, p3 = 0; p < eData.length; p++, p3 += 3) {
@@ -289,7 +360,7 @@ async function fuseStackStreaming(
                   bestFineEnergy[p] = e;
                   if (bestFrameIndex) bestFrameIndex[p] = i;
                 }
-                const wt = fastPow(e * 20.0 + 1e-3, power);
+                const wt = fastPow(e * 40.0 + 1e-6, power);
                 accLData[p3] += lapData[p3] * wt;
                 accLData[p3 + 1] += lapData[p3 + 1] * wt;
                 accLData[p3 + 2] += lapData[p3 + 2] * wt;
@@ -297,7 +368,7 @@ async function fuseStackStreaming(
               }
             } else {
               for (let p = 0, p3 = 0; p < eData.length; p++, p3 += 3) {
-                const wt = fastPow(eData[p] * 20.0 + 1e-3, power);
+                const wt = fastPow(eData[p] * 40.0 + 1e-6, power);
                 accLData[p3] += lapData[p3] * wt;
                 accLData[p3 + 1] += lapData[p3 + 1] * wt;
                 accLData[p3 + 2] += lapData[p3 + 2] * wt;
@@ -427,9 +498,17 @@ export async function runFocusStack(
   }
 
   let referenceRgba: Uint8ClampedArray | null = null;
+  const canCacheAllRoi = roi.width * roi.height * 4 * frameCount <= 96_000_000;
+  const alignedCache: Array<Uint8ClampedArray | undefined> | null = canCacheAllRoi
+    ? new Array(frameCount)
+    : null;
+
   const getAlignedRoiFrame = async (i: number): Promise<Uint8ClampedArray> => {
     if (i === alignment.referenceIndex && referenceRgba) {
       return referenceRgba;
+    }
+    if (alignedCache?.[i]) {
+      return alignedCache[i]!;
     }
     const f = await getDecodedFrame(i, maxDim);
     const scope = new MatScope();
@@ -441,6 +520,9 @@ export async function runFocusStack(
       const buf = new Uint8ClampedArray(warped.data);
       if (i === alignment.referenceIndex) {
         referenceRgba = buf;
+      }
+      if (alignedCache) {
+        alignedCache[i] = buf;
       }
       return buf;
     } finally {

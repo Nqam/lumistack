@@ -98,7 +98,16 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        if (!workerRef.current) workerRef.current = new ProcessingClient();
+        workerRef.current.preload();
+      } catch {
+        // ignore preload error; will retry on run
+      }
+    }, 600);
     return () => {
+      window.clearTimeout(timer);
       workerRef.current?.cancel();
     };
   }, []);

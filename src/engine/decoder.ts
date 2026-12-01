@@ -374,22 +374,6 @@ export async function decodeFrame(
         });
 
         let floatRgb: Float32Array | undefined;
-        if (options.wantLinearFloat) {
-          try {
-            const lin = await raw.decode({
-              output: 'linear-rgb',
-              demosaic,
-              highlights: 'reconstruct',
-              whiteBalance: 'as-shot',
-              previewFallback: false,
-            });
-            if (lin.data instanceof Float32Array) {
-              floatRgb = new Float32Array(lin.data);
-            }
-          } catch {
-            // Optional linear float failed; fallback to sRGB -> linear in HDR stage
-          }
-        }
 
         let rgba = new Uint8ClampedArray(decoded.data);
         let width = decoded.width;
@@ -439,15 +423,17 @@ export async function decodeFrame(
 
   const decoded = await decodeStandardOrHeicToRgba(file, options.maxDim);
 
-  // Extract raw EXIF bytes for JPEG export preservation when available
+  // Extract raw EXIF bytes for JPEG export preservation only on full/final decode (skip during fast registration)
   let rawExifDataUrl: string | undefined;
-  if (ext === 'jpg' || ext === 'jpeg') {
+  if ((ext === 'jpg' || ext === 'jpeg') && (!options.maxDim || options.maxDim > 1024)) {
     try {
       const headSlice = await file.slice(0, Math.min(file.size, 256 * 1024)).arrayBuffer();
       const bytes = new Uint8Array(headSlice);
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-      rawExifDataUrl = 'data:image/jpeg;base64,' + btoa(binary);
+      const chunks: string[] = [];
+      for (let i = 0; i < bytes.length; i += 8192) {
+        chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+      }
+      rawExifDataUrl = 'data:image/jpeg;base64,' + btoa(chunks.join(''));
     } catch {
       rawExifDataUrl = undefined;
     }
