@@ -415,7 +415,7 @@ export function warpMatToCommonROI(
         dst,
         M,
         new cv.Size(roi.width, roi.height),
-        cv.INTER_CUBIC | cv.WARP_INVERSE_MAP,
+        cv.INTER_LINEAR | cv.WARP_INVERSE_MAP,
         cv.BORDER_REFLECT_101
       );
     } finally {
@@ -429,7 +429,7 @@ export function warpMatToCommonROI(
         dst,
         M,
         new cv.Size(roi.width, roi.height),
-        cv.INTER_CUBIC | cv.WARP_INVERSE_MAP,
+        cv.INTER_LINEAR | cv.WARP_INVERSE_MAP,
         cv.BORDER_REFLECT_101
       );
     } finally {

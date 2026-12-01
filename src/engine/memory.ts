@@ -237,7 +237,7 @@ export async function runStreamingTiledFusion(params: {
     tiles.length > 0
       ? (tiles.reduce((acc, t) => acc + t.padWidth * t.padHeight, 0) / tiles.length) * 4
       : 4 * 1024 * 1024;
-  const maxBatchBytes = 120_000_000; // <= 120 MB for tile patches in RAM
+  const maxBatchBytes = 180_000_000; // <= 180 MB for tile patches in RAM (fewer re-decodes)
   const batchSize = Math.max(
     1,
     Math.min(tiles.length, Math.floor(maxBatchBytes / Math.max(1, avgTileBytes * frameCount)))

@@ -7,7 +7,6 @@ import {
   type CV,
 } from './cvLoader';
 import { alignFocusStackFromFrames, warpMatToCommonROI } from './alignment';
-import { applyGuidedFilter, createGuidedFilterContext } from './guidedFilter';
 import {
   assessMemoryPlan,
   buildTileGrid,
@@ -114,49 +113,39 @@ function fastPow(x: number, power: number): number {
 /**
  * Computes macro-tuned 1-channel focus energy CV_32FC1 for a pyramid level:
  * Sum-Modified-Laplacian (SML: |d²I/dx²| + |d²I/dy²|, never cancels on thin insect hairs/bristles)
- * + normalized luminance Tenengrad gradient, preventing chromatic bokeh noise from stealing focus.
+ * + normalized luminance central-difference gradient in a single pass (zero Sobel Mat overhead).
  */
 function computeLevelEnergy(cv: CV, _lapLevel: CV, gaussLevel: CV, isBase: boolean, scope: MatScope): CV {
   const gray = scope.track(new cv.Mat());
   cv.cvtColor(gaussLevel, gray, cv.COLOR_RGB2GRAY);
 
-  const gx = scope.track(new cv.Mat());
-  const gy = scope.track(new cv.Mat());
-  cv.Sobel(gray, gx, cv.CV_32F, 1, 0, 3);
-  cv.Sobel(gray, gy, cv.CV_32F, 0, 1, 3);
-
   const rows = gaussLevel.rows;
   const cols = gaussLevel.cols;
   const n = rows * cols;
   const gData: Float32Array = gray.data32F;
-  const gxData: Float32Array = gx.data32F;
-  const gyData: Float32Array = gy.data32F;
   const rawEnergy = new Float32Array(n);
 
-  if (isBase) {
-    for (let p = 0; p < n; p++) {
+  for (let y = 0; y < rows; y++) {
+    const yUp = y > 0 ? y - 1 : 0;
+    const yDn = y + 1 < rows ? y + 1 : rows - 1;
+    const rowOff = y * cols;
+    const upOff = yUp * cols;
+    const dnOff = yDn * cols;
+    for (let x = 0; x < cols; x++) {
+      const xL = x > 0 ? x - 1 : 0;
+      const xR = x + 1 < cols ? x + 1 : cols - 1;
+      const p = rowOff + x;
+      const gL = gData[rowOff + xL];
+      const gR = gData[rowOff + xR];
+      const gU = gData[upOff + x];
+      const gD = gData[dnOff + x];
+      const grad = Math.hypot(gR - gL, gD - gU);
       const norm = 1.0 / (gData[p] + 0.12);
-      const grad = Math.hypot(gxData[p], gyData[p]);
-      rawEnergy[p] = grad * norm;
-    }
-  } else {
-    for (let y = 0; y < rows; y++) {
-      const yUp = y > 0 ? y - 1 : 0;
-      const yDn = y + 1 < rows ? y + 1 : rows - 1;
-      const rowOff = y * cols;
-      const upOff = yUp * cols;
-      const dnOff = yDn * cols;
-      for (let x = 0; x < cols; x++) {
-        const xL = x > 0 ? x - 1 : 0;
-        const xR = x + 1 < cols ? x + 1 : cols - 1;
-        const p = rowOff + x;
+      if (isBase) {
+        rawEnergy[p] = grad * norm;
+      } else {
         const c2 = 2.0 * gData[p];
-        // Modified Laplacian: |d2x| + |d2y| (preserves thin hairs & diagonal bristles)
-        const d2x = Math.abs(gData[rowOff + xL] - c2 + gData[rowOff + xR]);
-        const d2y = Math.abs(gData[upOff + x] - c2 + gData[dnOff + x]);
-        const sml = d2x + d2y;
-        const grad = Math.hypot(gxData[p], gyData[p]);
-        const norm = 1.0 / (gData[p] + 0.12);
+        const sml = Math.abs(gL - c2 + gR) + Math.abs(gU - c2 + gD);
         rawEnergy[p] = (sml + 0.45 * grad) * norm;
       }
     }
@@ -166,6 +155,52 @@ function computeLevelEnergy(cv: CV, _lapLevel: CV, gaussLevel: CV, isBase: boole
   const smooth = scope.track(new cv.Mat());
   cv.GaussianBlur(combined, smooth, new cv.Size(5, 5), 1.15);
   return smooth;
+}
+
+/**
+ * Fast 1-pass DMap focus score directly from RGBA Uint8ClampedArray (avoids 3-channel float conversion).
+ */
+function computeDmapFocusScoreFromRgba(
+  cv: CV,
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): Float32Array {
+  const n = width * height;
+  const lum = new Float32Array(n);
+  for (let p = 0, p4 = 0; p < n; p++, p4 += 4) {
+    lum[p] = (0.2126 * rgba[p4] + 0.7152 * rgba[p4 + 1] + 0.0722 * rgba[p4 + 2]) / 255.0;
+  }
+  const raw = new Float32Array(n);
+  for (let y = 0; y < height; y++) {
+    const yUp = y > 0 ? y - 1 : 0;
+    const yDn = y + 1 < height ? y + 1 : height - 1;
+    const rowOff = y * width;
+    const upOff = yUp * width;
+    const dnOff = yDn * width;
+    for (let x = 0; x < width; x++) {
+      const xL = x > 0 ? x - 1 : 0;
+      const xR = x + 1 < width ? x + 1 : width - 1;
+      const p = rowOff + x;
+      const lL = lum[rowOff + xL];
+      const lR = lum[rowOff + xR];
+      const lU = lum[upOff + x];
+      const lD = lum[dnOff + x];
+      const c2 = 2.0 * lum[p];
+      const sml = Math.abs(lL - c2 + lR) + Math.abs(lU - c2 + lD);
+      const grad = Math.hypot(lR - lL, lD - lU);
+      raw[p] = (sml + 0.45 * grad) / (lum[p] + 0.12);
+    }
+  }
+  const scope = new MatScope();
+  try {
+    const mat = scope.track(cv.matFromArray(height, width, cv.CV_32F, raw));
+    const smooth = scope.track(new cv.Mat());
+    cv.GaussianBlur(mat, smooth, new cv.Size(5, 5), 1.15);
+    return new Float32Array(smooth.data32F);
+  } finally {
+    scope.dispose();
+  }
 }
 
 /**
@@ -273,19 +308,12 @@ async function fuseStackStreaming(
       const maxScore = new Float32Array(width * height);
       for (let i = 0; i < frameCount; i++) {
         const frameRgba = await getFrameRgba(i);
-        const scope = new MatScope();
-        try {
-          const mat = scope.track(rgbaToMat32FC3(cv, frameRgba, width, height));
-          const energy = computeLevelEnergy(cv, mat, mat, false, scope);
-          const data: Float32Array = energy.data32F;
-          for (let p = 0; p < data.length; p++) {
-            if (data[p] > maxScore[p]) {
-              maxScore[p] = data[p];
-              dmapWinners[p] = i;
-            }
+        const data = computeDmapFocusScoreFromRgba(cv, frameRgba, width, height);
+        for (let p = 0; p < data.length; p++) {
+          if (data[p] > maxScore[p]) {
+            maxScore[p] = data[p];
+            dmapWinners[p] = i;
           }
-        } finally {
-          scope.dispose();
         }
         donePasses++;
         onFrameDone?.(donePasses, totalPasses);
@@ -301,23 +329,15 @@ async function fuseStackStreaming(
         const { gauss, lap } = buildLaplacianPyramid(cv, mat32f3, levels, scope);
 
         if (options.algorithm === 'dmap' && dmapWinners) {
-          // Edge-aware Guided Filter smoothing on winner mask so insect hairs/antennae stay halo-free
+          // Fast WASM Gaussian smoothing of consistency-filtered winner mask + zero-weight skip
           const maskData = new Float32Array(width * height);
           for (let p = 0; p < maskData.length; p++) {
             maskData[p] = dmapWinners[p] === i ? 1.0 : 0.0;
           }
-          const grayGuide = scope.track(new cv.Mat());
-          cv.cvtColor(mat32f3, grayGuide, cv.COLOR_RGB2GRAY);
-          const gfCtx = createGuidedFilterContext(
-            grayGuide.data32F,
-            width,
-            height,
-            Math.max(3, (options.smoothRadius ?? 3) + 2),
-            0.02
-          );
-          const guidedData = new Float32Array(width * height);
-          applyGuidedFilter(gfCtx, maskData, guidedData);
-          const smoothMask = scope.track(cv.matFromArray(height, width, cv.CV_32F, guidedData));
+          const maskMat = scope.track(cv.matFromArray(height, width, cv.CV_32F, maskData));
+          const smoothMask = scope.track(new cv.Mat());
+          const k = (options.smoothRadius ?? 3) * 2 + 3;
+          cv.GaussianBlur(maskMat, smoothMask, new cv.Size(k, k), 2.2);
 
           let wMask = smoothMask;
           for (let l = 0; l < levels; l++) {
@@ -331,7 +351,8 @@ async function fuseStackStreaming(
             const accLData: Float32Array = accumLap[l].data32F;
             const accWData: Float32Array = accumWeight[l].data32F;
             for (let p = 0, p3 = 0; p < wData.length; p++, p3 += 3) {
-              const wt = Math.max(1e-5, wData[p]);
+              const wt = wData[p];
+              if (wt < 1e-4) continue;
               accLData[p3] += lapData[p3] * wt;
               accLData[p3 + 1] += lapData[p3 + 1] * wt;
               accLData[p3 + 2] += lapData[p3 + 2] * wt;
