@@ -6,11 +6,6 @@ import {
 import { alignExposureStackFromFrames, shiftMatToCommonROI } from './alignment';
 import { estimateMeanLuminanceEv } from './decoder';
 import {
-  applyGuidedFilter,
-  boxBlurRgb3,
-  createGuidedFilterContext,
-} from './guidedFilter';
-import {
   assessMemoryPlan,
   buildTileGrid,
   runStreamingTiledFusion,
@@ -201,179 +196,21 @@ function computeGhostWeight(
 }
 
 /**
- * Natural HDR via Two-Scale Guided Filter Exposure Fusion (Li, Kang, Hu 2013):
- * - Separates each exposure into smooth Base (illumination) and crisp Detail (texture).
- * - Uses edge-preserving Guided Filtering on luminance-based weights so flat walls/sky
- *   have zero blotches/banding while bright lamps/windows keep crisp edges with zero halos.
- * - Soft highlight shoulder prevents blown-out patches (засветы) and pyramid overshoot.
+ * Lightroom-grade Linear HDR Merge + Bilateral Tone Mapping (shared by Natural & Extended HDR):
+ * 1. Empirical EV calibration + strict highlight-excluding weights (zero blown-out lamps/windows)
+ * 2. True 32-bit Linear Radiance Map (zero sRGB frame-switching halos or blotches)
+ * 3. Edge-preserving Durand-Dorsey Bilateral Base compression
+ * 4. Chrominance-preserving Filmic rolloff (Natural uses asymptotic L/(1+L) + detailBoost=1.0 for zero halos/blowouts)
  */
-function mergeNaturalGuidedFusion(
-  framesRgba: Uint8ClampedArray[],
-  evValues: number[],
-  refIdx: number,
-  width: number,
-  height: number,
-  ghostRemoval: boolean
-): { rgba: Uint8ClampedArray; floatRgb: Float32Array } {
-  const n = width * height;
-  const k = framesRgba.length;
-
-  const baseRadius = Math.max(8, Math.min(24, Math.round(Math.min(width, height) / 18)));
-  const detailRadius = Math.max(3, Math.min(6, Math.round(Math.min(width, height) / 40)));
-  const decompRadius = Math.max(6, Math.min(14, Math.round(Math.min(width, height) / 24)));
-
-  const baseWeights: Float32Array[] = new Array(k);
-  const detailWeights: Float32Array[] = new Array(k);
-  const baseWeightSum = new Float32Array(n);
-  const detailWeightSum = new Float32Array(n);
-
-  const lumGuide = new Float32Array(n);
-  const rawW = new Float32Array(n);
-
-  for (let i = 0; i < k; i++) {
-    const srcRgba = framesRgba[i];
-    const ghost =
-      ghostRemoval && i !== refIdx
-        ? computeGhostWeight(srcRgba, framesRgba[refIdx], evValues[i] - evValues[refIdx], width, height)
-        : null;
-
-    // 1. Extract luminance guide [0..1]
-    for (let p = 0, p4 = 0; p < n; p++, p4 += 4) {
-      lumGuide[p] = (0.2126 * srcRgba[p4] + 0.7152 * srcRgba[p4 + 1] + 0.0722 * srcRgba[p4 + 2]) / 255.0;
-    }
-
-    // 2. Compute initial visibility weight: saliency (Laplacian contrast) * luminance well-exposedness * clipGuard
-    for (let y = 0; y < height; y++) {
-      const yUp = y > 0 ? y - 1 : 0;
-      const yDn = y + 1 < height ? y + 1 : height - 1;
-      const row = y * width;
-      const upRow = yUp * width;
-      const dnRow = yDn * width;
-      for (let x = 0; x < width; x++) {
-        const xL = x > 0 ? x - 1 : 0;
-        const xR = x + 1 < width ? x + 1 : width - 1;
-        const p = row + x;
-        const p4 = p * 4;
-
-        const lap = Math.abs(
-          lumGuide[row + xL] + lumGuide[row + xR] + lumGuide[upRow + x] + lumGuide[dnRow + x] - 4.0 * lumGuide[p]
-        );
-        const contrast = Math.pow(lap + 0.04, 0.35);
-
-        const lumIdx = Math.min(255, Math.max(0, Math.round(lumGuide[p] * 255.0)));
-        const exposed = WELL_EXPOSED_LUT[lumIdx];
-
-        const maxC = Math.max(srcRgba[p4], srcRgba[p4 + 1], srcRgba[p4 + 2]) / 255.0;
-        const minC = Math.min(srcRgba[p4], srcRgba[p4 + 1], srcRgba[p4 + 2]) / 255.0;
-        let clipGuard = 1.0;
-        if (i > 0) clipGuard *= smoothstep(0.95, 0.76, maxC);
-        if (i < k - 1) clipGuard *= smoothstep(0.02, 0.10, minC);
-
-        const gFactor = ghost ? ghost[p] : 1.0;
-        rawW[p] = contrast * (exposed * clipGuard + 1e-4) * gFactor + 1e-6;
-      }
-    }
-
-    // 3. Edge-aware Guided Filter refinement at Base (large) and Detail (fine) scales
-    const gfBase = createGuidedFilterContext(lumGuide, width, height, baseRadius, 0.25);
-    const wB = new Float32Array(n);
-    applyGuidedFilter(gfBase, rawW, wB);
-
-    const gfDetail = createGuidedFilterContext(lumGuide, width, height, detailRadius, 1e-4);
-    const wD = new Float32Array(n);
-    applyGuidedFilter(gfDetail, rawW, wD);
-
-    for (let p = 0; p < n; p++) {
-      const vb = Math.max(1e-6, wB[p]);
-      const vd = Math.max(1e-6, wD[p]);
-      wB[p] = vb;
-      wD[p] = vd;
-      baseWeightSum[p] += vb;
-      detailWeightSum[p] += vd;
-    }
-
-    baseWeights[i] = wB;
-    detailWeights[i] = wD;
-  }
-
-  for (let i = 0; i < k; i++) {
-    const wB = baseWeights[i];
-    const wD = detailWeights[i];
-    for (let p = 0; p < n; p++) {
-      wB[p] /= baseWeightSum[p];
-      wD[p] /= detailWeightSum[p];
-    }
-  }
-
-  // 4. Two-Scale Base + Detail Fusion
-  const outRgb = new Float32Array(n * 3);
-  const imgRgb = new Float32Array(n * 3);
-  const baseRgb = new Float32Array(n * 3);
-
-  for (let i = 0; i < k; i++) {
-    const srcRgba = framesRgba[i];
-    for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
-      imgRgb[p3] = srcRgba[p4] / 255.0;
-      imgRgb[p3 + 1] = srcRgba[p4 + 1] / 255.0;
-      imgRgb[p3 + 2] = srcRgba[p4 + 2] / 255.0;
-    }
-
-    boxBlurRgb3(imgRgb, width, height, decompRadius, baseRgb);
-
-    const wB = baseWeights[i];
-    const wD = detailWeights[i];
-    for (let p = 0, p3 = 0; p < n; p++, p3 += 3) {
-      const wb = wB[p];
-      const wd = wD[p];
-      const br = baseRgb[p3];
-      const bg = baseRgb[p3 + 1];
-      const bb = baseRgb[p3 + 2];
-      outRgb[p3] += wb * br + wd * (imgRgb[p3] - br);
-      outRgb[p3 + 1] += wb * bg + wd * (imgRgb[p3 + 1] - bg);
-      outRgb[p3 + 2] += wb * bb + wd * (imgRgb[p3 + 2] - bb);
-    }
-  }
-
-  // 5. Soft highlight shoulder + clamp to [0, 1]
-  const rgba = new Uint8ClampedArray(n * 4);
-  for (let p = 0, p3 = 0, p4 = 0; p < n; p++, p3 += 3, p4 += 4) {
-    let r = outRgb[p3];
-    let g = outRgb[p3 + 1];
-    let b = outRgb[p3 + 2];
-    if (r > 0.90) r = 0.90 + (r - 0.90) / (1.0 + (r - 0.90) * 3.0);
-    if (g > 0.90) g = 0.90 + (g - 0.90) / (1.0 + (g - 0.90) * 3.0);
-    if (b > 0.90) b = 0.90 + (b - 0.90) / (1.0 + (b - 0.90) * 3.0);
-    r = r < 0 ? 0 : r > 1 ? 1 : r;
-    g = g < 0 ? 0 : g > 1 ? 1 : g;
-    b = b < 0 ? 0 : b > 1 ? 1 : b;
-
-    outRgb[p3] = r;
-    outRgb[p3 + 1] = g;
-    outRgb[p3 + 2] = b;
-    rgba[p4] = Math.round(r * 255);
-    rgba[p4 + 1] = Math.round(g * 255);
-    rgba[p4 + 2] = Math.round(b * 255);
-    rgba[p4 + 3] = 255;
-  }
-
-  return { rgba, floatRgb: outRgb };
-}
-
-/**
- * Lightroom-grade Extended HDR for Interior & Architectural Photography:
- * 1. Empirical EV calibration + C1-smooth raised-cosine highlight/shadow weights (zero light bands)
- * 2. True 32-bit Linear Radiance Map
- * 3. Global scene-consistent Durand-Dorsey Bilateral Local Tone Mapping (zero window halos!)
- * 4. Chrominance-preserving Filmic rolloff + natural highlight desaturation (accurate interior colors)
- */
-function mergeExtendedHdr(
+function mergeLinearHdr(
   cv: CV,
   framesRgba: Uint8ClampedArray[],
   stats: GlobalHdrStats,
   refIdx: number,
   width: number,
   height: number,
-  options: HdrMergeOptions
+  options: HdrMergeOptions,
+  isNatural: boolean
 ): { rgba: Uint8ClampedArray; floatRgb: Float32Array } {
   const n = width * height;
   const k = framesRgba.length;
@@ -407,7 +244,7 @@ function mergeExtendedHdr(
       // and excludes clipped bright frames so lamps keep full detail from darker frames
       let w = WELL_EXPOSED_LUT[midIdx];
       if (!isDarkest) {
-        w *= smoothstep(0.96, 0.78, maxC);
+        w *= smoothstep(0.94, 0.70, maxC);
       }
       if (!isBrightest) {
         w *= smoothstep(0.02, 0.12, minC);
@@ -463,11 +300,11 @@ function mergeExtendedHdr(
   }
 
   const strength = Math.min(1, Math.max(0, options.toneStrength));
-  const satControl = Math.min(1.5, Math.max(0.75, options.saturation));
-  // Asymmetric Lightroom-style base compression: pulls highlights (lamps/windows) down further than midtones
-  const shadowSlope = 1.0 - 0.42 * strength;
-  const highlightSlope = 1.0 - 0.62 * strength;
-  const detailBoost = 1.0 + 0.18 * strength;
+  const satControl = isNatural ? 1.0 : Math.min(1.5, Math.max(0.75, options.saturation));
+  // Natural HDR: gentle light/dark balancing without artificial detail grit; Extended: full Lightroom-style control
+  const shadowSlope = isNatural ? 0.74 : 1.0 - 0.42 * strength;
+  const highlightSlope = isNatural ? 0.46 : 1.0 - 0.65 * strength;
+  const detailBoost = isNatural ? 1.0 : 1.0 + 0.16 * strength;
   const whiteSq = stats.globalWhite * stats.globalWhite;
 
   const floatRgb = new Float32Array(n * 3);
@@ -484,8 +321,11 @@ function mergeExtendedHdr(
     const outLogL = compressedBase + detail * detailBoost;
     const compressedL = Math.max(0, Math.pow(10, outLogL) - 1e-4);
 
-    // Smooth Filmic/Reinhard shoulder rolloff using global scene white point
-    const mappedL = (compressedL * (1.0 + compressedL / whiteSq)) / (1.0 + compressedL);
+    // Natural uses asymptotic Reinhard L/(1+L) so even intense lamps never blow out to 255;
+    // Extended uses global scene white point with soft highlight ceiling
+    const mappedL = isNatural
+      ? compressedL / (1.0 + compressedL)
+      : Math.min(0.99, (compressedL * (1.0 + compressedL / whiteSq)) / (1.0 + compressedL));
 
     // Preserve exact original hue ratios (R/L, G/L, B/L)
     const rRatio = (radiance[p3] * key) / L;
@@ -665,12 +505,8 @@ export async function runHdrMerge(
   const croppedPixels = fullW * fullH - roi.width * roi.height;
   const croppedPercent = Number(((croppedPixels / Math.max(1, fullW * fullH)) * 100).toFixed(1));
 
-  const mergeRegion = (regionFrames: Uint8ClampedArray[], w: number, h: number) => {
-    if (options.mode === 'natural') {
-      return mergeNaturalGuidedFusion(regionFrames, relEvs, refSortedIdx, w, h, options.ghostRemoval);
-    }
-    return mergeExtendedHdr(cv, regionFrames, globalStats, refSortedIdx, w, h, options);
-  };
+  const mergeRegion = (regionFrames: Uint8ClampedArray[], w: number, h: number) =>
+    mergeLinearHdr(cv, regionFrames, globalStats, refSortedIdx, w, h, options, options.mode === 'natural');
 
   if (!memPlan.useTiling) {
     const alignedRois: Uint8ClampedArray[] = [];
@@ -687,7 +523,7 @@ export async function runHdrMerge(
     onProgress?.({
       stage:
         options.mode === 'natural'
-          ? 'Естественное слияние экспозиций (Guided Fusion)'
+          ? 'Естественный HDR (Linear + Highlight Recovery)'
           : 'Сборка 32-bit HDR и Bilateral Tone Mapping',
       percent: 64,
     });
