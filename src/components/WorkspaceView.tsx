@@ -16,7 +16,6 @@ import type {
   FocusStackOptions,
   FrameExif,
   HdrMergeOptions,
-  HdrMode,
   ProgressEvent,
   QualityMode,
 } from '../engine/types';
@@ -394,33 +393,6 @@ export function WorkspaceView({
             </>
           ) : (
             <>
-              <div className="field">
-                <div className="field-label">Стиль HDR</div>
-                <div className="segmented">
-                  {(
-                    [
-                      ['natural', 'Естественный HDR'],
-                      ['extended', 'Расширенный HDR'],
-                    ] as Array<[HdrMode, string]>
-                  ).map(([m, label]) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`seg-btn ${hdrOptions.mode === m ? 'active' : ''}`}
-                      onClick={() => onChangeHdrOptions({ ...hdrOptions, mode: m })}
-                      disabled={processing}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <span className="muted small">
-                  {hdrOptions.mode === 'natural'
-                    ? 'Mertens Exposure Fusion: мягкое бестональное слияние кадров без пережаренного HDR.'
-                    : 'Аналог Lightroom HDR: 32-bit линейная сборка + Bilateral Tone Mapping для интерьеров без ореолов и полос.'}
-                </span>
-              </div>
-
               <label className="toggle-row">
                 <span>Автосортировка по экспозиции (EV)</span>
                 <input
@@ -457,48 +429,44 @@ export function WorkspaceView({
                 />
               </label>
 
-              {hdrOptions.mode === 'extended' && (
-                <>
-                  <div className="field">
-                    <div className="field-label">
-                      <span>Вытягивание деталей и ДД</span>
-                      <span>{Math.round(hdrOptions.toneStrength * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={Math.round(hdrOptions.toneStrength * 100)}
-                      disabled={processing}
-                      onChange={(e) =>
-                        onChangeHdrOptions({
-                          ...hdrOptions,
-                          toneStrength: Number(e.target.value) / 100,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <div className="field-label">
-                      <span>Насыщенность</span>
-                      <span>{Math.round(hdrOptions.saturation * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={80}
-                      max={145}
-                      value={Math.round(hdrOptions.saturation * 100)}
-                      disabled={processing}
-                      onChange={(e) =>
-                        onChangeHdrOptions({
-                          ...hdrOptions,
-                          saturation: Number(e.target.value) / 100,
-                        })
-                      }
-                    />
-                  </div>
-                </>
-              )}
+              <div className="field">
+                <div className="field-label">
+                  <span>Вытягивание деталей и ДД</span>
+                  <span>{Math.round(hdrOptions.toneStrength * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(hdrOptions.toneStrength * 100)}
+                  disabled={processing}
+                  onChange={(e) =>
+                    onChangeHdrOptions({
+                      ...hdrOptions,
+                      toneStrength: Number(e.target.value) / 100,
+                    })
+                  }
+                />
+              </div>
+              <div className="field">
+                <div className="field-label">
+                  <span>Насыщенность</span>
+                  <span>{Math.round(hdrOptions.saturation * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={145}
+                  value={Math.round(hdrOptions.saturation * 100)}
+                  disabled={processing}
+                  onChange={(e) =>
+                    onChangeHdrOptions({
+                      ...hdrOptions,
+                      saturation: Number(e.target.value) / 100,
+                    })
+                  }
+                />
+              </div>
 
               <div className="field">
                 <div className="field-label">Режим разрешения</div>

@@ -44,7 +44,7 @@ export interface FocusStackOptions {
   forceTileSize?: number;
 }
 
-export type HdrMode = 'natural' | 'extended';
+export type HdrMode = 'extended';
 
 export interface HdrMergeOptions {
   mode: HdrMode;

@@ -196,11 +196,11 @@ function computeGhostWeight(
 }
 
 /**
- * Lightroom-grade Linear HDR Merge + Bilateral Tone Mapping (shared by Natural & Extended HDR):
+ * Lightroom-grade Linear HDR Merge + Bilateral Tone Mapping:
  * 1. Empirical EV calibration + strict highlight-excluding weights (zero blown-out lamps/windows)
  * 2. True 32-bit Linear Radiance Map (zero sRGB frame-switching halos or blotches)
  * 3. Edge-preserving Durand-Dorsey Bilateral Base compression
- * 4. Chrominance-preserving Filmic rolloff (Natural uses asymptotic L/(1+L) + detailBoost=1.0 for zero halos/blowouts)
+ * 4. Chrominance-preserving Filmic rolloff + per-channel highlight protection
  */
 function mergeLinearHdr(
   cv: CV,
@@ -209,8 +209,7 @@ function mergeLinearHdr(
   refIdx: number,
   width: number,
   height: number,
-  options: HdrMergeOptions,
-  isNatural: boolean
+  options: HdrMergeOptions
 ): { rgba: Uint8ClampedArray; floatRgb: Float32Array } {
   const n = width * height;
   const k = framesRgba.length;
@@ -300,12 +299,11 @@ function mergeLinearHdr(
   }
 
   const strength = Math.min(1, Math.max(0, options.toneStrength));
-  const satControl = isNatural ? 1.0 : Math.min(1.5, Math.max(0.75, options.saturation));
-  // Natural HDR: gentle light/dark balancing without artificial detail grit;
-  // Extended HDR: stronger highlight recovery so bright lamps/windows keep full detail at default settings
-  const shadowSlope = isNatural ? 0.74 : 1.0 - 0.42 * strength;
-  const highlightSlope = isNatural ? 0.42 : Math.max(0.26, 0.72 - 0.46 * strength);
-  const detailBoost = isNatural ? 1.0 : 1.0 + 0.16 * strength;
+  const satControl = Math.min(1.5, Math.max(0.75, options.saturation));
+  // Lightroom-style base compression: strong highlight recovery so bright lamps/windows keep full detail at default settings
+  const shadowSlope = 1.0 - 0.42 * strength;
+  const highlightSlope = Math.max(0.26, 0.72 - 0.46 * strength);
+  const detailBoost = 1.0 + 0.16 * strength;
 
   const floatRgb = new Float32Array(n * 3);
   const rgba = new Uint8ClampedArray(n * 4);
@@ -508,7 +506,7 @@ export async function runHdrMerge(
   const croppedPercent = Number(((croppedPixels / Math.max(1, fullW * fullH)) * 100).toFixed(1));
 
   const mergeRegion = (regionFrames: Uint8ClampedArray[], w: number, h: number) =>
-    mergeLinearHdr(cv, regionFrames, globalStats, refSortedIdx, w, h, options, options.mode === 'natural');
+    mergeLinearHdr(cv, regionFrames, globalStats, refSortedIdx, w, h, options);
 
   if (!memPlan.useTiling) {
     const alignedRois: Uint8ClampedArray[] = [];
@@ -523,10 +521,7 @@ export async function runHdrMerge(
       });
     }
     onProgress?.({
-      stage:
-        options.mode === 'natural'
-          ? 'Естественный HDR (Linear + Highlight Recovery)'
-          : 'Сборка 32-bit HDR и Bilateral Tone Mapping',
+      stage: 'Сборка 32-bit HDR и Bilateral Tone Mapping',
       percent: 64,
     });
     const merged = mergeRegion(alignedRois, roi.width, roi.height);

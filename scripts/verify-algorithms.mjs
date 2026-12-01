@@ -223,7 +223,7 @@ async function main() {
       const W = 240;
       const H = 160;
       const frames = makeHdrDataset(evList, W, H);
-      for (const mode of ['natural', 'extended']) {
+      for (const mode of ['extended']) {
         const res = await runHdrMerge(
           frames.length,
           async (i) => frames[i],
