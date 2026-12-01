@@ -301,11 +301,11 @@ function mergeLinearHdr(
 
   const strength = Math.min(1, Math.max(0, options.toneStrength));
   const satControl = isNatural ? 1.0 : Math.min(1.5, Math.max(0.75, options.saturation));
-  // Natural HDR: gentle light/dark balancing without artificial detail grit; Extended: full Lightroom-style control
+  // Natural HDR: gentle light/dark balancing without artificial detail grit;
+  // Extended HDR: stronger highlight recovery so bright lamps/windows keep full detail at default settings
   const shadowSlope = isNatural ? 0.74 : 1.0 - 0.42 * strength;
-  const highlightSlope = isNatural ? 0.46 : 1.0 - 0.65 * strength;
+  const highlightSlope = isNatural ? 0.42 : Math.max(0.26, 0.72 - 0.46 * strength);
   const detailBoost = isNatural ? 1.0 : 1.0 + 0.16 * strength;
-  const whiteSq = stats.globalWhite * stats.globalWhite;
 
   const floatRgb = new Float32Array(n * 3);
   const rgba = new Uint8ClampedArray(n * 4);
@@ -321,11 +321,8 @@ function mergeLinearHdr(
     const outLogL = compressedBase + detail * detailBoost;
     const compressedL = Math.max(0, Math.pow(10, outLogL) - 1e-4);
 
-    // Natural uses asymptotic Reinhard L/(1+L) so even intense lamps never blow out to 255;
-    // Extended uses global scene white point with soft highlight ceiling
-    const mappedL = isNatural
-      ? compressedL / (1.0 + compressedL)
-      : Math.min(0.99, (compressedL * (1.0 + compressedL / whiteSq)) / (1.0 + compressedL));
+    // Asymptotic highlight-preserving curve: bright lamps/windows stay detailed and never clip to 255
+    const mappedL = compressedL / (1.0 + 1.05 * compressedL);
 
     // Preserve exact original hue ratios (R/L, G/L, B/L)
     const rRatio = (radiance[p3] * key) / L;
@@ -336,14 +333,19 @@ function mergeLinearHdr(
     let tg = mappedL * gRatio;
     let tb = mappedL * bRatio;
 
-    // Gentle highlight desaturation above 0.72 so sunlit windows roll off cleanly to natural white
+    // Gentle highlight desaturation above 0.65 so bright lamps/windows roll off cleanly without channel clipping
     const lOut = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
-    const highDesat = lOut > 0.72 ? 1.0 - 0.55 * smoothstep(0.72, 1.0, Math.min(1.0, lOut)) : 1.0;
+    const highDesat = lOut > 0.65 ? 1.0 - 0.65 * smoothstep(0.65, 0.96, Math.min(0.96, lOut)) : 1.0;
     const effSat = satControl * highDesat;
 
     tr = lOut + (tr - lOut) * effSat;
     tg = lOut + (tg - lOut) * effSat;
     tb = lOut + (tb - lOut) * effSat;
+
+    // Soft per-channel shoulder above 0.88 so warm colored lamps never hard-clip to 255
+    if (tr > 0.88) tr = 0.88 + (tr - 0.88) / (1.0 + (tr - 0.88) * 6.0);
+    if (tg > 0.88) tg = 0.88 + (tg - 0.88) / (1.0 + (tg - 0.88) * 6.0);
+    if (tb > 0.88) tb = 0.88 + (tb - 0.88) / (1.0 + (tb - 0.88) * 6.0);
 
     const sr = linearToSrgbChannel(tr);
     const sg = linearToSrgbChannel(tg);
