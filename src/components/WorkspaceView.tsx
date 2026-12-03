@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ArrowUpAZ,
   FolderOpen,
+  HelpCircle,
   ImagePlus,
   Play,
   Trash2,
@@ -91,6 +92,7 @@ export function WorkspaceView({
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [showModeGuide, setShowModeGuide] = useState(false);
 
   const totalBytes = frames.reduce((acc, f) => acc + f.file.size, 0);
   const validCount = frames.filter((f) => !f.error).length;
@@ -308,7 +310,74 @@ export function WorkspaceView({
 
         {/* Right: Processing Options & Action */}
         <div className="panel">
-          <h3 className="panel-title">Параметры обработки</h3>
+          <div className="panel-header">
+            <h3 className="panel-title">Параметры обработки</h3>
+            <button
+              type="button"
+              className={`btn btn-sm ${showModeGuide ? 'btn-primary' : ''}`}
+              onClick={() => setShowModeGuide((prev) => !prev)}
+            >
+              <HelpCircle size={14} />
+              {showModeGuide ? 'Скрыть пояснения' : 'О режимах'}
+            </button>
+          </div>
+
+          {showModeGuide && (
+            <div className="mode-guide-card">
+              {mode === 'focus' ? (
+                <>
+                  <div className="mode-guide-item">
+                    <strong>Пирамида (PMax) — быстрее (1 проход)</strong>
+                    <p>
+                      <b>Для чего:</b> макросъёмка насекомых, тонкие волоски, щетинки, усики и сложные текстуры без ореолов.
+                    </p>
+                    <p>
+                      <b>Скорость и устройства:</b> в 1.5–2 раза быстрее карты резкости на любых устройствах (смартфоны и ПК). Оптимальный выбор для серий из 10–30 кадров.
+                    </p>
+                  </div>
+                  <div className="mode-guide-item">
+                    <strong>Карта резкости (DMap) — детальнее на гладком фоне (2 прохода)</strong>
+                    <p>
+                      <b>Для чего:</b> предметная съёмка и объекты на ровном размытом фоне (боке), где важно подавить шум между плоскостями фокуса.
+                    </p>
+                    <p>
+                      <b>Скорость и устройства:</b> медленнее, так как строит карту глубины в 2 прохода. На флагманах (iPhone Pro, Galaxy S Ultra) и ПК быстро работает до 12–20 МП; для 24–50 МП серий от 15 кадров быстрее «Пирамида» или «Предпросмотр».
+                    </p>
+                  </div>
+                  <div className="mode-guide-item">
+                    <strong>Выравнивание и разрешение</strong>
+                    <p>
+                      <b>Авто (Affine):</b> для съёмки с рук, макрорельс и Focus Breathing. <b>Выкл:</b> быстрее всего при жёсткой фиксации на штативе.
+                    </p>
+                    <p>
+                      <b>Предпросмотр (1600px):</b> ускоряет сборку в 4–10 раз на телефоне для быстрой проверки серии перед финалом в «Полном качестве».
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="mode-guide-item">
+                    <strong>32-bit Linear HDR + Bilateral Tone Mapping</strong>
+                    <p>
+                      <b>Для чего:</b> интерьеры с яркими окнами и лампами, контрастные сцены — выравнивает свет и тени без пересветов и ореолов (аналог Lightroom HDR).
+                    </p>
+                    <p>
+                      <b>Скорость и устройства:</b> быстро работает на ПК и флагманских смартфонах с JPEG/HEIC (аппаратное декодирование). Файлы RAW/DNG (48–50 МП) на телефоне обрабатываются дольше из-за дебайеризации.
+                    </p>
+                  </div>
+                  <div className="mode-guide-item">
+                    <strong>Дополнительные параметры</strong>
+                    <p>
+                      <b>Выравнивание (Ward MTB):</b> включайте при съёмке с рук; на штативе можно отключить для ускорения.
+                    </p>
+                    <p>
+                      <b>Ghost Removal:</b> убирает двоение движущихся объектов (люди, ветки, шторы). На полностью статичной сцене можно выключить.
+                    </p>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {mode === 'focus' && (
             <label className="toggle-row">

@@ -859,6 +859,39 @@ input[type="range"] {
   gap: 12px;
 }
 
+.mode-guide-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.mode-guide-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mode-guide-item strong {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.mode-guide-item p {
+  margin: 0;
+}
+
+.mode-guide-item b {
+  color: var(--text);
+  font-weight: 600;
+}
+
 @media (max-width: 767px) {
   .app-shell[data-view="desktop"] .topbar {
     flex-wrap: wrap;
