@@ -92,7 +92,8 @@ export function WorkspaceView({
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const filesInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [showModeGuide, setShowModeGuide] = useState(false);
+  const [openHelpKey, setOpenHelpKey] = useState<string | null>(null);
+  const toggleHelp = (key: string) => setOpenHelpKey((prev) => (prev === key ? null : key));
 
   const totalBytes = frames.reduce((acc, f) => acc + f.file.size, 0);
   const validCount = frames.filter((f) => !f.error).length;
@@ -310,74 +311,7 @@ export function WorkspaceView({
 
         {/* Right: Processing Options & Action */}
         <div className="panel">
-          <div className="panel-header">
-            <h3 className="panel-title">Параметры обработки</h3>
-            <button
-              type="button"
-              className={`btn btn-sm ${showModeGuide ? 'btn-primary' : ''}`}
-              onClick={() => setShowModeGuide((prev) => !prev)}
-            >
-              <HelpCircle size={14} />
-              {showModeGuide ? 'Скрыть пояснения' : 'О режимах'}
-            </button>
-          </div>
-
-          {showModeGuide && (
-            <div className="mode-guide-card">
-              {mode === 'focus' ? (
-                <>
-                  <div className="mode-guide-item">
-                    <strong>Пирамида (PMax) — быстрее (1 проход)</strong>
-                    <p>
-                      <b>Для чего:</b> макросъёмка насекомых, тонкие волоски, щетинки, усики и сложные текстуры без ореолов.
-                    </p>
-                    <p>
-                      <b>Скорость и устройства:</b> в 1.5–2 раза быстрее карты резкости на любых устройствах (смартфоны и ПК). Оптимальный выбор для серий из 10–30 кадров.
-                    </p>
-                  </div>
-                  <div className="mode-guide-item">
-                    <strong>Карта резкости (DMap) — детальнее на гладком фоне (2 прохода)</strong>
-                    <p>
-                      <b>Для чего:</b> предметная съёмка и объекты на ровном размытом фоне (боке), где важно подавить шум между плоскостями фокуса.
-                    </p>
-                    <p>
-                      <b>Скорость и устройства:</b> медленнее, так как строит карту глубины в 2 прохода. На флагманах (iPhone Pro, Galaxy S Ultra) и ПК быстро работает до 12–20 МП; для 24–50 МП серий от 15 кадров быстрее «Пирамида» или «Предпросмотр».
-                    </p>
-                  </div>
-                  <div className="mode-guide-item">
-                    <strong>Выравнивание и разрешение</strong>
-                    <p>
-                      <b>Авто (Affine):</b> для съёмки с рук, макрорельс и Focus Breathing. <b>Выкл:</b> быстрее всего при жёсткой фиксации на штативе.
-                    </p>
-                    <p>
-                      <b>Предпросмотр (1600px):</b> ускоряет сборку в 4–10 раз на телефоне для быстрой проверки серии перед финалом в «Полном качестве».
-                    </p>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="mode-guide-item">
-                    <strong>32-bit Linear HDR + Bilateral Tone Mapping</strong>
-                    <p>
-                      <b>Для чего:</b> интерьеры с яркими окнами и лампами, контрастные сцены — выравнивает свет и тени без пересветов и ореолов (аналог Lightroom HDR).
-                    </p>
-                    <p>
-                      <b>Скорость и устройства:</b> быстро работает на ПК и флагманских смартфонах с JPEG/HEIC (аппаратное декодирование). Файлы RAW/DNG (48–50 МП) на телефоне обрабатываются дольше из-за дебайеризации.
-                    </p>
-                  </div>
-                  <div className="mode-guide-item">
-                    <strong>Дополнительные параметры</strong>
-                    <p>
-                      <b>Выравнивание (Ward MTB):</b> включайте при съёмке с рук; на штативе можно отключить для ускорения.
-                    </p>
-                    <p>
-                      <b>Ghost Removal:</b> убирает двоение движущихся объектов (люди, ветки, шторы). На полностью статичной сцене можно выключить.
-                    </p>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          <h3 className="panel-title">Параметры обработки</h3>
 
           {mode === 'focus' && (
             <label className="toggle-row">
@@ -394,7 +328,17 @@ export function WorkspaceView({
           {mode === 'focus' ? (
             <>
               <div className="field">
-                <div className="field-label">Алгоритм слияния</div>
+                <div className="field-label">
+                  <span>Алгоритм слияния</span>
+                  <button
+                    type="button"
+                    className={`help-icon-btn ${openHelpKey === 'focus-alg' ? 'active' : ''}`}
+                    onClick={() => toggleHelp('focus-alg')}
+                    aria-label="Пояснение к алгоритму слияния"
+                  >
+                    <HelpCircle size={14} />
+                  </button>
+                </div>
                 <div className="segmented">
                   {(['pyramid', 'dmap'] as FocusAlgorithm[]).map((alg) => (
                     <button
@@ -408,15 +352,45 @@ export function WorkspaceView({
                     </button>
                   ))}
                 </div>
-                <span className="muted small">
-                  {focusOptions.algorithm === 'pyramid'
-                    ? 'Мультимасштабное Лапласово слияние: максимум микродеталей, волосков и текстур без ореолов.'
-                    : 'Пространственно сглаженная карта фокусных плоскостей: чистые переходы на ровных фонах.'}
-                </span>
+                {openHelpKey === 'focus-alg' && (
+                  <div className="mode-guide-card">
+                    {focusOptions.algorithm === 'pyramid' ? (
+                      <div className="mode-guide-item">
+                        <strong>Пирамида (PMax) — быстрее (1 проход)</strong>
+                        <p>
+                          <b>Для чего:</b> макросъёмка насекомых, тонкие волоски, щетинки, усики и сложные текстуры без ореолов.
+                        </p>
+                        <p>
+                          <b>Скорость и устройства:</b> в 1.5–2 раза быстрее карты резкости на любых устройствах (смартфоны и ПК). Оптимально для серий из 10–30 кадров.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="mode-guide-item">
+                        <strong>Карта резкости (DMap) — чище гладкий фон (2 прохода)</strong>
+                        <p>
+                          <b>Для чего:</b> предметная съёмка и объекты на ровном размытом фоне (боке), где важно убрать шум между плоскостями фокуса.
+                        </p>
+                        <p>
+                          <b>Скорость и устройства:</b> медленнее (2 прохода). На флагманах (iPhone Pro, Galaxy S Ultra) и ПК быстро до 12–20 МП; для 24–50 МП от 15 кадров быстрее «Пирамида» или «Предпросмотр».
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="field">
-                <div className="field-label">Выравнивание и Focus Breathing</div>
+                <div className="field-label">
+                  <span>Выравнивание и Focus Breathing</span>
+                  <button
+                    type="button"
+                    className={`help-icon-btn ${openHelpKey === 'focus-align' ? 'active' : ''}`}
+                    onClick={() => toggleHelp('focus-align')}
+                    aria-label="Пояснение к выравниванию"
+                  >
+                    <HelpCircle size={14} />
+                  </button>
+                </div>
                 <div className="segmented three">
                   {(
                     [
@@ -436,10 +410,59 @@ export function WorkspaceView({
                     </button>
                   ))}
                 </div>
+                {openHelpKey === 'focus-align' && (
+                  <div className="mode-guide-card">
+                    <div className="mode-guide-item">
+                      {focusOptions.alignment === 'affine' && (
+                        <>
+                          <strong>Авто (Affine) — универсальный</strong>
+                          <p>
+                            <b>Для чего:</b> съёмка с рук, макрорельсы и объективы с Focus Breathing (компенсирует сдвиг, поворот и масштаб).
+                          </p>
+                          <p>
+                            <b>Скорость:</b> быстрый, оптимальный баланс на ПК и смартфонах.
+                          </p>
+                        </>
+                      )}
+                      {focusOptions.alignment === 'homography' && (
+                        <>
+                          <strong>Перспектива — при наклоне камеры</strong>
+                          <p>
+                            <b>Для чего:</b> серии с рук под углом, где есть перспективные искажения между кадрами.
+                          </p>
+                          <p>
+                            <b>Скорость:</b> чуть медленнее Affine на этапе расчёта матрицы.
+                          </p>
+                        </>
+                      )}
+                      {focusOptions.alignment === 'none' && (
+                        <>
+                          <strong>Выкл — максимальная скорость</strong>
+                          <p>
+                            <b>Для чего:</b> жёсткая фиксация на штативе/стенде без Focus Breathing.
+                          </p>
+                          <p>
+                            <b>Скорость:</b> пропускает этап выравнивания и геометрическую трансформацию кадров.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="field">
-                <div className="field-label">Режим разрешения</div>
+                <div className="field-label">
+                  <span>Режим разрешения</span>
+                  <button
+                    type="button"
+                    className={`help-icon-btn ${openHelpKey === 'focus-quality' ? 'active' : ''}`}
+                    onClick={() => toggleHelp('focus-quality')}
+                    aria-label="Пояснение к разрешению"
+                  >
+                    <HelpCircle size={14} />
+                  </button>
+                </div>
                 <div className="segmented">
                   {(
                     [
@@ -458,6 +481,27 @@ export function WorkspaceView({
                     </button>
                   ))}
                 </div>
+                {openHelpKey === 'focus-quality' && (
+                  <div className="mode-guide-card">
+                    <div className="mode-guide-item">
+                      {focusOptions.quality === 'full' ? (
+                        <>
+                          <strong>Полное качество — оригинал без сжатия</strong>
+                          <p>
+                            <b>Для чего:</b> финальный экспорт в 16-bit TIFF/PNG/JPEG. На 24–50 МП и 15+ кадрах занимает больше времени на телефоне.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <strong>Предпросмотр (1600px) — в 4–10 раз быстрее</strong>
+                          <p>
+                            <b>Для чего:</b> быстрая проверка резкости и выравнивания на смартфоне перед финальной сборкой в полном качестве.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           ) : (
@@ -474,33 +518,87 @@ export function WorkspaceView({
                 />
               </label>
 
-              <label className="toggle-row">
-                <span>Выравнивание кадров (Ward MTB)</span>
-                <input
-                  type="checkbox"
-                  checked={hdrOptions.align}
-                  disabled={processing}
-                  onChange={(e) =>
-                    onChangeHdrOptions({ ...hdrOptions, align: e.target.checked })
-                  }
-                />
-              </label>
+              <div className="field">
+                <div className="toggle-row">
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    Выравнивание кадров (Ward MTB)
+                    <button
+                      type="button"
+                      className={`help-icon-btn ${openHelpKey === 'hdr-align' ? 'active' : ''}`}
+                      onClick={() => toggleHelp('hdr-align')}
+                      aria-label="Пояснение к Ward MTB"
+                    >
+                      <HelpCircle size={14} />
+                    </button>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hdrOptions.align}
+                    disabled={processing}
+                    onChange={(e) =>
+                      onChangeHdrOptions({ ...hdrOptions, align: e.target.checked })
+                    }
+                  />
+                </div>
+                {openHelpKey === 'hdr-align' && (
+                  <div className="mode-guide-card">
+                    <div className="mode-guide-item">
+                      <strong>Ward MTB — выравнивание разных экспозиций</strong>
+                      <p>
+                        <b>Для чего:</b> съёмка с рук — совмещает кадры с разной яркостью. На штативе можно выключить для ускорения.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
 
-              <label className="toggle-row">
-                <span>Подавление двоения (Ghost Removal)</span>
-                <input
-                  type="checkbox"
-                  checked={hdrOptions.ghostRemoval}
-                  disabled={processing}
-                  onChange={(e) =>
-                    onChangeHdrOptions({ ...hdrOptions, ghostRemoval: e.target.checked })
-                  }
-                />
-              </label>
+              <div className="field">
+                <div className="toggle-row">
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    Подавление двоения (Ghost Removal)
+                    <button
+                      type="button"
+                      className={`help-icon-btn ${openHelpKey === 'hdr-ghost' ? 'active' : ''}`}
+                      onClick={() => toggleHelp('hdr-ghost')}
+                      aria-label="Пояснение к Ghost Removal"
+                    >
+                      <HelpCircle size={14} />
+                    </button>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hdrOptions.ghostRemoval}
+                    disabled={processing}
+                    onChange={(e) =>
+                      onChangeHdrOptions({ ...hdrOptions, ghostRemoval: e.target.checked })
+                    }
+                  />
+                </div>
+                {openHelpKey === 'hdr-ghost' && (
+                  <div className="mode-guide-card">
+                    <div className="mode-guide-item">
+                      <strong>Ghost Removal — защита от смаза</strong>
+                      <p>
+                        <b>Для чего:</b> убирает «призраков» от движущихся объектов (люди, ветки, шторы). На статичной сцене можно выключить.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="field">
                 <div className="field-label">
-                  <span>Вытягивание деталей и ДД</span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    Вытягивание деталей и ДД
+                    <button
+                      type="button"
+                      className={`help-icon-btn ${openHelpKey === 'hdr-tone' ? 'active' : ''}`}
+                      onClick={() => toggleHelp('hdr-tone')}
+                      aria-label="Пояснение к HDR"
+                    >
+                      <HelpCircle size={14} />
+                    </button>
+                  </span>
                   <span>{Math.round(hdrOptions.toneStrength * 100)}%</span>
                 </div>
                 <input
@@ -516,6 +614,19 @@ export function WorkspaceView({
                     })
                   }
                 />
+                {openHelpKey === 'hdr-tone' && (
+                  <div className="mode-guide-card">
+                    <div className="mode-guide-item">
+                      <strong>32-bit Linear HDR + Bilateral Tone Mapping</strong>
+                      <p>
+                        <b>Для чего:</b> интерьеры с яркими окнами и лампами — выравнивает свет и тени без пересветов и ореолов (аналог Lightroom HDR).
+                      </p>
+                      <p>
+                        <b>Скорость и устройства:</b> быстро на ПК и смартфонах с JPEG/HEIC (аппаратное декодирование); 48–50 МП RAW/DNG на телефоне дольше из-за дебайеризации.
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="field">
                 <div className="field-label">
@@ -538,7 +649,17 @@ export function WorkspaceView({
               </div>
 
               <div className="field">
-                <div className="field-label">Режим разрешения</div>
+                <div className="field-label">
+                  <span>Режим разрешения</span>
+                  <button
+                    type="button"
+                    className={`help-icon-btn ${openHelpKey === 'hdr-quality' ? 'active' : ''}`}
+                    onClick={() => toggleHelp('hdr-quality')}
+                    aria-label="Пояснение к разрешению HDR"
+                  >
+                    <HelpCircle size={14} />
+                  </button>
+                </div>
                 <div className="segmented">
                   {(
                     [
@@ -557,6 +678,27 @@ export function WorkspaceView({
                     </button>
                   ))}
                 </div>
+                {openHelpKey === 'hdr-quality' && (
+                  <div className="mode-guide-card">
+                    <div className="mode-guide-item">
+                      {hdrOptions.quality === 'full' ? (
+                        <>
+                          <strong>Полное качество — максимум деталей</strong>
+                          <p>
+                            <b>Для чего:</b> финальный экспорт в 16-bit TIFF/PNG/JPEG без потери разрешения.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <strong>Предпросмотр (1600px) — в 4–10 раз быстрее</strong>
+                          <p>
+                            <b>Для чего:</b> быстрый подбор ползунков тонов и насыщенности на телефоне перед финальной сборкой.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}
