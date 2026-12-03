@@ -300,6 +300,7 @@ async function fuseStackStreaming(
 
     // In 'dmap' mode, compute a shared spatial focus index map first, then blend via smoothed weights
     let dmapWinners: Uint16Array | null = null;
+    let dmapWinnerCounts: Uint32Array | null = null;
     const totalPasses = options.algorithm === 'dmap' ? frameCount * 2 : frameCount;
     let donePasses = 0;
 
@@ -319,9 +320,18 @@ async function fuseStackStreaming(
         onFrameDone?.(donePasses, totalPasses);
       }
       dmapWinners = applyConsistencyFilter(dmapWinners, frameCount, width, height, 2);
+      dmapWinnerCounts = new Uint32Array(frameCount);
+      for (let p = 0; p < dmapWinners.length; p++) {
+        dmapWinnerCounts[dmapWinners[p]]++;
+      }
     }
 
     for (let i = 0; i < frameCount; i++) {
+      if (options.algorithm === 'dmap' && dmapWinnerCounts && dmapWinnerCounts[i] === 0) {
+        donePasses++;
+        onFrameDone?.(donePasses, totalPasses);
+        continue;
+      }
       const frameRgba = await getFrameRgba(i);
       const scope = new MatScope();
       try {
@@ -519,7 +529,8 @@ export async function runFocusStack(
   }
 
   let referenceRgba: Uint8ClampedArray | null = null;
-  const canCacheAllRoi = roi.width * roi.height * 4 * frameCount <= 96_000_000;
+  const roiCacheBudget = !memPlan.isMobile && memPlan.deviceMemoryGb >= 8 ? 400_000_000 : 96_000_000;
+  const canCacheAllRoi = roi.width * roi.height * 4 * frameCount <= roiCacheBudget;
   const alignedCache: Array<Uint8ClampedArray | undefined> | null = canCacheAllRoi
     ? new Array(frameCount)
     : null;

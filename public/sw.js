@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lumistack-v15';
+const CACHE_NAME = 'lumistack-v16';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg', './vendor/opencv.js'];
 
 self.addEventListener('install', (event) => {

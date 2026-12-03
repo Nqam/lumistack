@@ -34,11 +34,11 @@ export function assessMemoryPlan(
   const cores = nav?.hardwareConcurrency ?? 4;
 
   // Threshold above which single-shot full-frame float pyramids exceed safe WASM heap
-  const tilePixelThreshold = isIOS ? 6_000_000 : isMobile ? 8_000_000 : 12_000_000;
+  const tilePixelThreshold = isIOS ? 6_000_000 : isMobile ? 8_000_000 : deviceMemoryGb >= 8 ? 20_000_000 : 12_000_000;
   const totalPixels = width * height;
 
   let useTiling = forceTileSize ? true : totalPixels > tilePixelThreshold;
-  let tileSize = forceTileSize ?? (isIOS || isMobile ? 1024 : 1280);
+  let tileSize = forceTileSize ?? (isIOS || isMobile ? 1024 : deviceMemoryGb >= 8 ? 1536 : 1280);
   const overlap = Math.min(96, Math.floor(tileSize / 6));
 
   if (tileSize >= Math.max(width, height) && !forceTileSize) {
@@ -237,7 +237,12 @@ export async function runStreamingTiledFusion(params: {
     tiles.length > 0
       ? (tiles.reduce((acc, t) => acc + t.padWidth * t.padHeight, 0) / tiles.length) * 4
       : 4 * 1024 * 1024;
-  const maxBatchBytes = 180_000_000; // <= 180 MB for tile patches in RAM (fewer re-decodes)
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const ua = nav?.userAgent ?? '';
+  const isMobile = /iPhone|iPad|iPod|Android|Mobile|Silk/i.test(ua);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const deviceMemoryGb = (nav as any)?.deviceMemory ?? (isMobile ? 4 : 8);
+  const maxBatchBytes = isMobile ? 160_000_000 : deviceMemoryGb >= 8 ? 750_000_000 : 350_000_000;
   const batchSize = Math.max(
     1,
     Math.min(tiles.length, Math.floor(maxBatchBytes / Math.max(1, avgTileBytes * frameCount)))
