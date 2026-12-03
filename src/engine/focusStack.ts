@@ -529,7 +529,13 @@ export async function runFocusStack(
   }
 
   let referenceRgba: Uint8ClampedArray | null = null;
-  const roiCacheBudget = !memPlan.isMobile && memPlan.deviceMemoryGb >= 8 ? 400_000_000 : 96_000_000;
+  const roiCacheBudget = !memPlan.isMobile && memPlan.deviceMemoryGb >= 8
+    ? 400_000_000
+    : memPlan.deviceMemoryGb >= 8
+      ? 220_000_000
+      : memPlan.isIOS && memPlan.cores >= 6
+        ? 160_000_000
+        : 96_000_000;
   const canCacheAllRoi = roi.width * roi.height * 4 * frameCount <= roiCacheBudget;
   const alignedCache: Array<Uint8ClampedArray | undefined> | null = canCacheAllRoi
     ? new Array(frameCount)

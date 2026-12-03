@@ -29,16 +29,23 @@ export function assessMemoryPlan(
   const ua = nav?.userAgent ?? '';
   const isIOS = /iPhone|iPad|iPod/i.test(ua);
   const isMobile = isIOS || /Android|Mobile|Silk/i.test(ua);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const deviceMemoryGb = (nav as any)?.deviceMemory ?? (isIOS ? 3 : isMobile ? 4 : 8);
   const cores = nav?.hardwareConcurrency ?? 4;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const reportedMem = (nav as any)?.deviceMemory as number | undefined;
+  // Modern iPhones (6+ cores) have 6-12 GB RAM even though Safari hides deviceMemory
+  const deviceMemoryGb = reportedMem ?? (isIOS ? (cores >= 6 ? 6 : 3) : isMobile ? 4 : 8);
+  const isFlagshipMobile = isMobile && (deviceMemoryGb >= 8 || (isIOS && cores >= 6));
 
   // Threshold above which single-shot full-frame float pyramids exceed safe WASM heap
-  const tilePixelThreshold = isIOS ? 6_000_000 : isMobile ? 8_000_000 : deviceMemoryGb >= 8 ? 20_000_000 : 12_000_000;
+  const tilePixelThreshold = isIOS
+    ? (isFlagshipMobile ? 12_500_000 : 6_000_000)
+    : isMobile
+      ? (deviceMemoryGb >= 8 ? 14_000_000 : 8_000_000)
+      : (deviceMemoryGb >= 8 ? 20_000_000 : 12_000_000);
   const totalPixels = width * height;
 
   let useTiling = forceTileSize ? true : totalPixels > tilePixelThreshold;
-  let tileSize = forceTileSize ?? (isIOS || isMobile ? 1024 : deviceMemoryGb >= 8 ? 1536 : 1280);
+  let tileSize = forceTileSize ?? (isMobile ? (isFlagshipMobile ? 1280 : 1024) : (deviceMemoryGb >= 8 ? 1536 : 1280));
   const overlap = Math.min(96, Math.floor(tileSize / 6));
 
   if (tileSize >= Math.max(width, height) && !forceTileSize) {
@@ -239,10 +246,14 @@ export async function runStreamingTiledFusion(params: {
       : 4 * 1024 * 1024;
   const nav = typeof navigator !== 'undefined' ? navigator : undefined;
   const ua = nav?.userAgent ?? '';
-  const isMobile = /iPhone|iPad|iPod|Android|Mobile|Silk/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isMobile = isIOS || /Android|Mobile|Silk/i.test(ua);
+  const cores = nav?.hardwareConcurrency ?? 4;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const deviceMemoryGb = (nav as any)?.deviceMemory ?? (isMobile ? 4 : 8);
-  const maxBatchBytes = isMobile ? 160_000_000 : deviceMemoryGb >= 8 ? 750_000_000 : 350_000_000;
+  const deviceMemoryGb = (nav as any)?.deviceMemory ?? (isIOS ? (cores >= 6 ? 6 : 3) : isMobile ? 4 : 8);
+  const maxBatchBytes = isMobile
+    ? (deviceMemoryGb >= 8 ? 420_000_000 : isIOS && cores >= 6 ? 280_000_000 : 160_000_000)
+    : (deviceMemoryGb >= 8 ? 750_000_000 : 350_000_000);
   const batchSize = Math.max(
     1,
     Math.min(tiles.length, Math.floor(maxBatchBytes / Math.max(1, avgTileBytes * frameCount)))
