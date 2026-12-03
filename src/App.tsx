@@ -51,8 +51,15 @@ function compareByFileName(a: LoadedFrameItem, b: LoadedFrameItem): number {
   });
 }
 
+function getInitialMode(): AppMode {
+  if (typeof window === 'undefined') return 'home';
+  const h = window.location.hash.replace(/^#/, '');
+  if (h === 'focus' || h === 'hdr') return h;
+  return 'home';
+}
+
 export function App() {
-  const [mode, setMode] = useState<AppMode>('home');
+  const [mode, setMode] = useState<AppMode>(getInitialMode);
   const [layout, setLayout] = useState<LayoutMode>(detectInitialLayout);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [showCompat, setShowCompat] = useState(false);
@@ -115,11 +122,27 @@ export function App() {
   const currentFrames = mode === 'hdr' ? hdrFrames : focusFrames;
   const setCurrentFrames = mode === 'hdr' ? setHdrFrames : setFocusFrames;
 
+  useEffect(() => {
+    const onHashChange = () => {
+      const h = window.location.hash.replace(/^#/, '');
+      const next: AppMode = h === 'focus' || h === 'hdr' ? h : 'home';
+      setMode((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   const switchMode = (nextMode: AppMode) => {
     if (processing) return;
     setMode(nextMode);
     setResult(null);
     setErrorMsg(null);
+    if (typeof window !== 'undefined') {
+      const targetHash = nextMode === 'home' ? '' : `#${nextMode}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, '', targetHash || window.location.pathname + window.location.search);
+      }
+    }
   };
 
   const handleAddFiles = async (fileList: FileList | File[]) => {
