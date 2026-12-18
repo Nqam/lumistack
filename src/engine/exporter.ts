@@ -143,42 +143,47 @@ export async function exportResultBlob(params: {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Не удалось создать 2D-контекст для экспорта.');
-  const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
-  ctx.putImageData(new ImageData(clamped as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Не удалось создать 2D-контекст для экспорта.');
+    const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+    ctx.putImageData(new ImageData(clamped as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
 
-  if (format === 'png') {
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Ошибка кодирования PNG'))), 'image/png');
+    if (format === 'png') {
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Ошибка кодирования PNG'))), 'image/png');
+      });
+      return {
+        blob,
+        fileName: `${baseName}.png`,
+        mimeType: 'image/png',
+        exifPreserved: false,
+        exifNotice: 'PNG сохранён без потерь в полном разрешении; формат PNG браузера не сохраняет исходный EXIF.',
+      };
+    }
+
+    // JPEG 90..100%
+    const q = Math.min(1, Math.max(0.9, jpegQuality / 100));
+    const rawBlob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Ошибка кодирования JPEG'))), 'image/jpeg', q);
     });
+
+    const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+    const { bytes, preserved } = injectExifIntoJpeg(rawBytes, sourceJpegDataUrl, exif);
+
     return {
-      blob,
-      fileName: `${baseName}.png`,
-      mimeType: 'image/png',
-      exifPreserved: false,
-      exifNotice: 'PNG сохранён без потерь в полном разрешении; формат PNG браузера не сохраняет исходный EXIF.',
+      blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' }),
+      fileName: `${baseName}.jpg`,
+      mimeType: 'image/jpeg',
+      exifPreserved: preserved,
+      exifNotice: preserved
+        ? `JPEG (${Math.round(q * 100)}%) сохранён в полном разрешении с переносом EXIF-метаданных.`
+        : `JPEG (${Math.round(q * 100)}%) сохранён в полном разрешении; исходные EXIF-теги отсутствовали или не были перенесены.`,
     };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
-
-  // JPEG 90..100%
-  const q = Math.min(1, Math.max(0.9, jpegQuality / 100));
-  const rawBlob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Ошибка кодирования JPEG'))), 'image/jpeg', q);
-  });
-
-  const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
-  const { bytes, preserved } = injectExifIntoJpeg(rawBytes, sourceJpegDataUrl, exif);
-
-  return {
-    blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' }),
-    fileName: `${baseName}.jpg`,
-    mimeType: 'image/jpeg',
-    exifPreserved: preserved,
-    exifNotice: preserved
-      ? `JPEG (${Math.round(q * 100)}%) сохранён в полном разрешении с переносом EXIF-метаданных.`
-      : `JPEG (${Math.round(q * 100)}%) сохранён в полном разрешении; исходные EXIF-теги отсутствовали или не были перенесены.`,
-  };
 }
 
 export function canUseWebShareFiles(): boolean {

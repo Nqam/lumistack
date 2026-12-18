@@ -59,12 +59,12 @@ export function HomeView({ onSelectMode }: HomeViewProps) {
             <h3>Exposure Bracketing / HDR</h3>
             <p>
               Анализ EXIF, сортировка по EV, выравнивание Ward MTB, подавление движения и
-              естественный или 32-bit расширенный HDR с 16-bit TIFF.
+              32-bit Linear HDR с Bilateral Tone Mapping и экспортом в 16-bit TIFF.
             </p>
           </div>
           <div className="card-meta-row">
-            <span className="chip">Mertens Fusion</span>
             <span className="chip">32-bit Radiance</span>
+            <span className="chip">Bilateral Tone Map</span>
             <span className="chip">16-bit TIFF</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent)', fontWeight: 600, fontSize: '13.5px' }}>

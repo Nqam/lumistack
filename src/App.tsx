@@ -22,7 +22,7 @@ import type {
   ProgressEvent,
   StackResult,
 } from './engine/types';
-import { cacheSessionFiles, clearSessionCache } from './utils/storage';
+import { clearSessionCache } from './utils/storage';
 import { ProcessingClient } from './workers/workerClient';
 
 type LayoutMode = 'mobile' | 'desktop';
@@ -105,6 +105,7 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
+    clearSessionCache();
     const timer = window.setTimeout(() => {
       try {
         if (!workerRef.current) workerRef.current = new ProcessingClient();
@@ -162,28 +163,31 @@ export function App() {
 
     setCurrentFrames((prev) => {
       const combined = [...prev, ...placeholders];
-      const next = mode === 'focus' && autoSortByName ? combined.sort(compareByFileName) : combined;
-      cacheSessionFiles(mode, next.map((x) => x.file));
-      return next;
+      return mode === 'focus' && autoSortByName ? combined.sort(compareByFileName) : combined;
     });
 
     for (const item of placeholders) {
       try {
         const info = await createThumbnailBlob(item.file, 320);
+        let attached = false;
         setCurrentFrames((prev) =>
-          prev.map((f) =>
-            f.id === item.id
-              ? {
-                  ...f,
-                  thumbnailUrl: info.thumbnailUrl,
-                  width: info.width,
-                  height: info.height,
-                  exif: info.exif,
-                  format: info.format,
-                }
-              : f
-          )
+          prev.map((f) => {
+            if (f.id !== item.id) return f;
+            attached = true;
+            return {
+              ...f,
+              thumbnailUrl: info.thumbnailUrl,
+              width: info.width,
+              height: info.height,
+              exif: info.exif,
+              format: info.format,
+            };
+          })
         );
+        // Prevent ObjectURL leak if user cleared or removed the item while thumbnail was decoding
+        setTimeout(() => {
+          if (!attached) URL.revokeObjectURL(info.thumbnailUrl);
+        }, 0);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setCurrentFrames((prev) =>
@@ -223,21 +227,13 @@ export function App() {
   };
 
   const handleSortByName = () => {
-    setCurrentFrames((prev) => {
-      const next = [...prev].sort(compareByFileName);
-      if (mode !== 'home') cacheSessionFiles(mode, next.map((x) => x.file));
-      return next;
-    });
+    setCurrentFrames((prev) => [...prev].sort(compareByFileName));
   };
 
   const handleToggleAutoSortByName = (enabled: boolean) => {
     setAutoSortByName(enabled);
     if (enabled && mode === 'focus') {
-      setCurrentFrames((prev) => {
-        const next = [...prev].sort(compareByFileName);
-        cacheSessionFiles(mode, next.map((x) => x.file));
-        return next;
-      });
+      setCurrentFrames((prev) => [...prev].sort(compareByFileName));
     }
   };
 
@@ -315,6 +311,7 @@ export function App() {
             type="button"
             className={`nav-btn ${mode === 'home' ? 'active' : ''}`}
             onClick={() => switchMode('home')}
+            disabled={processing}
           >
             <Home size={16} /> <span>Главная</span>
           </button>
@@ -322,6 +319,7 @@ export function App() {
             type="button"
             className={`nav-btn ${mode === 'focus' ? 'active' : ''}`}
             onClick={() => switchMode('focus')}
+            disabled={processing}
           >
             <Layers size={16} /> <span>Focus Stacking</span>
           </button>
@@ -329,6 +327,7 @@ export function App() {
             type="button"
             className={`nav-btn ${mode === 'hdr' ? 'active' : ''}`}
             onClick={() => switchMode('hdr')}
+            disabled={processing}
           >
             <SunMedium size={16} /> <span>HDR / Exposure</span>
           </button>
@@ -422,6 +421,7 @@ export function App() {
           type="button"
           className={`nav-btn ${mode === 'home' ? 'active' : ''}`}
           onClick={() => switchMode('home')}
+          disabled={processing}
         >
           <Home size={18} /> <span>Главная</span>
         </button>
@@ -429,6 +429,7 @@ export function App() {
           type="button"
           className={`nav-btn ${mode === 'focus' ? 'active' : ''}`}
           onClick={() => switchMode('focus')}
+          disabled={processing}
         >
           <Layers size={18} /> <span>Focus</span>
         </button>
@@ -436,6 +437,7 @@ export function App() {
           type="button"
           className={`nav-btn ${mode === 'hdr' ? 'active' : ''}`}
           onClick={() => switchMode('hdr')}
+          disabled={processing}
         >
           <SunMedium size={18} /> <span>HDR</span>
         </button>

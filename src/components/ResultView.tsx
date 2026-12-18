@@ -169,21 +169,29 @@ export function ResultView({
   };
 
   const handleSaveGallery = async () => {
-    const out = await buildExport();
-    const res = await shareToMobileGallery(out);
-    setSaveFeedback(
-      res === 'shared'
-        ? 'Открыто системное меню «Поделиться» для сохранения в галерею.'
-        : 'Браузер не поддерживает прямое меню «Поделиться» — файл скачан в загрузки.'
-    );
+    try {
+      const out = await buildExport();
+      const res = await shareToMobileGallery(out);
+      setSaveFeedback(
+        res === 'shared'
+          ? 'Открыто системное меню «Поделиться» для сохранения в галерею.'
+          : 'Браузер не поддерживает прямое меню «Поделиться» — файл скачан в загрузки.'
+      );
+    } catch (err) {
+      setSaveFeedback(err instanceof Error ? err.message : 'Ошибка при экспорте файла.');
+    }
   };
 
   const handleDownloadFiles = async () => {
-    const out = await buildExport();
-    downloadBlobToFiles(out);
-    setSaveFeedback(
-      `Файл ${out.fileName} (${(out.blob.size / (1024 * 1024)).toFixed(2)} МБ) сохранён в загрузки устройства / галерею.`
-    );
+    try {
+      const out = await buildExport();
+      downloadBlobToFiles(out);
+      setSaveFeedback(
+        `Файл ${out.fileName} (${(out.blob.size / (1024 * 1024)).toFixed(2)} МБ) сохранён в загрузки устройства / галерею.`
+      );
+    } catch (err) {
+      setSaveFeedback(err instanceof Error ? err.message : 'Ошибка при экспорте файла.');
+    }
   };
 
   const resetView = () => {
