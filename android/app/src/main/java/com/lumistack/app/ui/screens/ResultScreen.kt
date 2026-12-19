@@ -75,6 +75,15 @@ private enum class ResultTab(val label: String) {
     FOCUSMAP("Карта фокуса"),
 }
 
+private fun downscaleForDisplay(src: android.graphics.Bitmap, maxDim: Int = 2560): android.graphics.Bitmap {
+    val maxSide = maxOf(src.width, src.height)
+    if (maxSide <= maxDim) return src
+    val scale = maxDim.toFloat() / maxSide.toFloat()
+    val w = (src.width * scale).roundToInt().coerceAtLeast(1)
+    val h = (src.height * scale).roundToInt().coerceAtLeast(1)
+    return android.graphics.Bitmap.createScaledBitmap(src, w, h, true)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResultScreen(
@@ -98,9 +107,9 @@ fun ResultScreen(
     var exportFormat by remember { mutableStateOf(ExportFormat.JPEG) }
     var jpegQuality by remember { mutableIntStateOf(96) }
 
-    val resImg = remember(result) { result.resultBitmap.asImageBitmap() }
-    val origImg = remember(result) { result.referenceBitmap.asImageBitmap() }
-    val fmapImg = remember(result) { result.focusMapBitmap?.asImageBitmap() }
+    val resImg = remember(result) { downscaleForDisplay(result.resultBitmap, 2560).asImageBitmap() }
+    val origImg = remember(result) { downscaleForDisplay(result.referenceBitmap, 2560).asImageBitmap() }
+    val fmapImg = remember(result) { result.focusMapBitmap?.let { downscaleForDisplay(it, 2560).asImageBitmap() } }
 
     val tabs = buildList {
         add(ResultTab.RESULT)

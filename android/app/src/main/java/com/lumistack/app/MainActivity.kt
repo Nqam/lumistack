@@ -1,4 +1,4 @@
-package com.lumistack.app.ui
+package com.lumistack.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity

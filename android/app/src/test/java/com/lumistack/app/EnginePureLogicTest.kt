@@ -70,6 +70,12 @@ class EnginePureLogicTest {
     }
 
     @Test
+    fun mainActivity_existsInManifestPackage() {
+        val cls = Class.forName("com.lumistack.app.MainActivity")
+        assertEquals("com.lumistack.app.MainActivity", cls.name)
+    }
+
+    @Test
     fun consistencyFilter_removesIsolatedSpeckleWinner() = runBlocking {
         val w = 10
         val h = 10

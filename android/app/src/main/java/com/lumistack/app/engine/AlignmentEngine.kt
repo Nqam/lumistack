@@ -1,8 +1,14 @@
 package com.lumistack.app.engine
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import org.opencv.calib3d.Calib3d
 import org.opencv.core.Core
 import org.opencv.core.CvType
@@ -271,41 +277,50 @@ object AlignmentEngine {
         }
 
         val regMaxDim = 768
-        val grays = ArrayList<Triple<Mat, Double, Pair<Int, Int>>>(frameCount)
+        val grays = arrayOfNulls<Triple<Mat, Double, Pair<Int, Int>>>(frameCount)
         try {
-            for (i in 0 until frameCount) {
-                coroutineContext.ensureActive()
-                val (rgb, fw, fh) = getSmallFrame(i)
-                val preScale = rgb.cols().toDouble() / fw.toDouble()
-                val (gray, scale) = makeDownscaledGray(rgb, regMaxDim)
-                rgb.release()
-                grays.add(Triple(gray, preScale * scale, fw to fh))
-                onProgress(i + 1, frameCount * 2)
+            val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            val sem = Semaphore(cores)
+            val done = AtomicInteger(0)
+            coroutineScope {
+                (0 until frameCount).map { i ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            coroutineContext.ensureActive()
+                            val (rgb, fw, fh) = getSmallFrame(i)
+                            val preScale = rgb.cols().toDouble() / fw.toDouble()
+                            val (gray, scale) = makeDownscaledGray(rgb, regMaxDim)
+                            rgb.release()
+                            grays[i] = Triple(gray, preScale * scale, fw to fh)
+                            onProgress(done.incrementAndGet(), frameCount * 2)
+                        }
+                    }
+                }.awaitAll()
             }
 
             val matrices = Array(frameCount) { identity.copyOf() }
             for (i in referenceIndex - 1 downTo 0) {
                 coroutineContext.ensureActive()
-                val step = estimatePairwiseWarp(grays[i + 1].first, grays[i].first, model)
-                val fullStep = scaleWarpMatrixToFull(step, grays[i].second)
+                val step = estimatePairwiseWarp(grays[i + 1]!!.first, grays[i]!!.first, model)
+                val fullStep = scaleWarpMatrixToFull(step, grays[i]!!.second)
                 matrices[i] = mulMat3x3(fullStep, matrices[i + 1])
                 onProgress(frameCount + (referenceIndex - i), frameCount * 2)
             }
             for (i in referenceIndex + 1 until frameCount) {
                 coroutineContext.ensureActive()
-                val step = estimatePairwiseWarp(grays[i - 1].first, grays[i].first, model)
-                val fullStep = scaleWarpMatrixToFull(step, grays[i].second)
+                val step = estimatePairwiseWarp(grays[i - 1]!!.first, grays[i]!!.first, model)
+                val fullStep = scaleWarpMatrixToFull(step, grays[i]!!.second)
                 matrices[i] = mulMat3x3(fullStep, matrices[i - 1])
                 onProgress(frameCount + i, frameCount * 2)
             }
 
-            val (fw, fh) = grays[referenceIndex].third
+            val (fw, fh) = grays[referenceIndex]!!.third
             val matList = matrices.toList()
             val roi = computeCommonROIFromWarps(fw, fh, matList)
             FocusAlignmentResult(matList, roi, referenceIndex)
         } finally {
             for (g in grays) {
-                try { g.first.release() } catch (_: Throwable) {}
+                try { g?.first?.release() } catch (_: Throwable) {}
             }
         }
     }

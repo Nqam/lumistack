@@ -188,7 +188,7 @@ object FocusStackEngine {
 
     private suspend fun fuseStackStreaming(
         frameCount: Int,
-        getFrameRgb8u: suspend (Int) -> Mat,
+        getFrameRgb8u: suspend (Int) -> Pair<Mat, Boolean>, // mat to shouldReleaseAfterUse
         width: Int,
         height: Int,
         options: FocusStackOptions,
@@ -226,19 +226,23 @@ object FocusStackEngine {
 
                 for (i in 0 until frameCount) {
                     coroutineContext.ensureActive()
-                    val frameMat = getFrameRgb8u(i)
-                    MatScope().use { scope ->
-                        val mat32 = scope.track(Mat())
-                        frameMat.convertTo(mat32, CvType.CV_32FC3, 1.0 / 255.0)
-                        val energy = computeLevelEnergyNative(mat32, false, scope)
-                        energy.get(0, 0, scoreBuf)
-                        val iShort = i.toShort()
-                        for (p in scoreBuf.indices) {
-                            if (scoreBuf[p] > maxScore[p]) {
-                                maxScore[p] = scoreBuf[p]
-                                dmapWinners[p] = iShort
+                    val (frameMat, releaseAfter) = getFrameRgb8u(i)
+                    try {
+                        MatScope().use { scope ->
+                            val mat32 = scope.track(Mat())
+                            frameMat.convertTo(mat32, CvType.CV_32FC3, 1.0 / 255.0)
+                            val energy = computeLevelEnergyNative(mat32, false, scope)
+                            energy.get(0, 0, scoreBuf)
+                            val iShort = i.toShort()
+                            for (p in scoreBuf.indices) {
+                                if (scoreBuf[p] > maxScore[p]) {
+                                    maxScore[p] = scoreBuf[p]
+                                    dmapWinners[p] = iShort
+                                }
                             }
                         }
+                    } finally {
+                        if (releaseAfter) frameMat.release()
                     }
                     donePasses++
                     onFrameDone(donePasses, totalPasses)
@@ -262,68 +266,72 @@ object FocusStackEngine {
                     continue
                 }
 
-                val frameMat = getFrameRgb8u(i)
-                MatScope().use { scope ->
-                    val mat32 = scope.track(Mat())
-                    frameMat.convertTo(mat32, CvType.CV_32FC3, 1.0 / 255.0)
-                    val (gauss, lap) = buildLaplacianPyramid(mat32, levels, scope)
+                val (frameMat, releaseAfter) = getFrameRgb8u(i)
+                try {
+                    MatScope().use { scope ->
+                        val mat32 = scope.track(Mat())
+                        frameMat.convertTo(mat32, CvType.CV_32FC3, 1.0 / 255.0)
+                        val (gauss, lap) = buildLaplacianPyramid(mat32, levels, scope)
 
-                    if (options.algorithm == FocusAlgorithm.DMAP && dmapWinners != null) {
-                        val maskArr = FloatArray(width * height)
-                        val iShort = i.toShort()
-                        for (p in maskArr.indices) {
-                            if (dmapWinners[p] == iShort) maskArr[p] = 1.0f
-                        }
-                        val maskMat = scope.track(Mat(height, width, CvType.CV_32F).apply { put(0, 0, maskArr) })
-                        val smoothMask = scope.track(Mat())
-                        val k = (options.smoothRadius * 2 + 3).toDouble()
-                        Imgproc.GaussianBlur(maskMat, smoothMask, Size(k, k), 2.2)
-
-                        var wMask = smoothMask
-                        for (l in 0 until levels) {
-                            if (l > 0) {
-                                val down = scope.track(Mat())
-                                Imgproc.pyrDown(wMask, down)
-                                wMask = down
+                        if (options.algorithm == FocusAlgorithm.DMAP && dmapWinners != null) {
+                            val maskArr = FloatArray(width * height)
+                            val iShort = i.toShort()
+                            for (p in maskArr.indices) {
+                                if (dmapWinners[p] == iShort) maskArr[p] = 1.0f
                             }
-                            val w3 = scope.track(Mat())
-                            Imgproc.cvtColor(wMask, w3, Imgproc.COLOR_GRAY2RGB)
-                            val weightedLap = scope.track(Mat())
-                            Core.multiply(lap[l], w3, weightedLap)
-                            Core.add(accumLap[l], weightedLap, accumLap[l])
-                            Core.add(accumWeight[l], wMask, accumWeight[l])
-                        }
-                    } else {
-                        for (l in 0 until levels) {
-                            val isBase = l == levels - 1
-                            val energy = computeLevelEnergyNative(gauss[l], isBase, scope)
+                            val maskMat = scope.track(Mat(height, width, CvType.CV_32F).apply { put(0, 0, maskArr) })
+                            val smoothMask = scope.track(Mat())
+                            val k = (options.smoothRadius * 2 + 3).toDouble()
+                            Imgproc.GaussianBlur(maskMat, smoothMask, Size(k, k), 2.2)
 
-                            if (l == 0 && energyBuf != null && bestFineEnergy != null && bestFrameIndex != null) {
-                                energy.get(0, 0, energyBuf)
-                                val iShort = i.toShort()
-                                for (p in energyBuf.indices) {
-                                    if (energyBuf[p] > bestFineEnergy[p]) {
-                                        bestFineEnergy[p] = energyBuf[p]
-                                        bestFrameIndex[p] = iShort
+                            var wMask = smoothMask
+                            for (l in 0 until levels) {
+                                if (l > 0) {
+                                    val down = scope.track(Mat())
+                                    Imgproc.pyrDown(wMask, down)
+                                    wMask = down
+                                }
+                                val w3 = scope.track(Mat())
+                                Imgproc.cvtColor(wMask, w3, Imgproc.COLOR_GRAY2RGB)
+                                val weightedLap = scope.track(Mat())
+                                Core.multiply(lap[l], w3, weightedLap)
+                                Core.add(accumLap[l], weightedLap, accumLap[l])
+                                Core.add(accumWeight[l], wMask, accumWeight[l])
+                            }
+                        } else {
+                            for (l in 0 until levels) {
+                                val isBase = l == levels - 1
+                                val energy = computeLevelEnergyNative(gauss[l], isBase, scope)
+
+                                if (l == 0 && energyBuf != null && bestFineEnergy != null && bestFrameIndex != null) {
+                                    energy.get(0, 0, energyBuf)
+                                    val iShort = i.toShort()
+                                    for (p in energyBuf.indices) {
+                                        if (energyBuf[p] > bestFineEnergy[p]) {
+                                            bestFineEnergy[p] = energyBuf[p]
+                                            bestFrameIndex[p] = iShort
+                                        }
                                     }
                                 }
+
+                                val power = if (isBase) 2.5 else max(4.0, 7.0 - l * 0.65)
+                                val scaled = scope.track(Mat())
+                                Core.multiply(energy, Scalar.all(40.0), scaled)
+                                Core.add(scaled, Scalar.all(1e-6), scaled)
+                                val wt = scope.track(Mat())
+                                Core.pow(scaled, power, wt)
+
+                                val w3 = scope.track(Mat())
+                                Imgproc.cvtColor(wt, w3, Imgproc.COLOR_GRAY2RGB)
+                                val weightedLap = scope.track(Mat())
+                                Core.multiply(lap[l], w3, weightedLap)
+                                Core.add(accumLap[l], weightedLap, accumLap[l])
+                                Core.add(accumWeight[l], wt, accumWeight[l])
                             }
-
-                            val power = if (isBase) 2.5 else max(4.0, 7.0 - l * 0.65)
-                            val scaled = scope.track(Mat())
-                            Core.multiply(energy, Scalar.all(40.0), scaled)
-                            Core.add(scaled, Scalar.all(1e-6), scaled)
-                            val wt = scope.track(Mat())
-                            Core.pow(scaled, power, wt)
-
-                            val w3 = scope.track(Mat())
-                            Imgproc.cvtColor(wt, w3, Imgproc.COLOR_GRAY2RGB)
-                            val weightedLap = scope.track(Mat())
-                            Core.multiply(lap[l], w3, weightedLap)
-                            Core.add(accumLap[l], weightedLap, accumLap[l])
-                            Core.add(accumWeight[l], wt, accumWeight[l])
                         }
                     }
+                } finally {
+                    if (releaseAfter) frameMat.release()
                 }
 
                 donePasses++
@@ -386,6 +394,7 @@ object FocusStackEngine {
         var refUri: Uri? = null
         var fullW = 0
         var fullH = 0
+        val sizeLock = Any()
 
         onProgress(ProgressEvent("Выравнивание и Focus Breathing", 8))
         val alignment = AlignmentEngine.alignFocusStack(
@@ -396,16 +405,18 @@ object FocusStackEngine {
                 val targetScale = if (maxDim != null) min(1.0, maxDim.toDouble() / max(decoded.originalWidth, decoded.originalHeight)) else 1.0
                 val fw = max(1, (decoded.originalWidth * targetScale).roundToInt())
                 val fh = max(1, (decoded.originalHeight * targetScale).roundToInt())
-                if (fullW == 0) {
-                    fullW = fw
-                    fullH = fh
-                } else if (fw != fullW || fh != fullH) {
-                    decoded.rgbMat.release()
-                    throw IllegalArgumentException("Кадр #${i + 1} имеет разрешение $fw×$fh, отличное от опорного $fullW×$fullH.")
-                }
-                if (i == frameCount / 2) {
-                    refExif = decoded.exif
-                    refUri = item.uri
+                synchronized(sizeLock) {
+                    if (fullW == 0) {
+                        fullW = fw
+                        fullH = fh
+                    } else if (fw != fullW || fh != fullH) {
+                        decoded.rgbMat.release()
+                        throw IllegalArgumentException("Кадр #${i + 1} имеет разрешение $fw×$fh, отличное от опорного $fullW×$fullH.")
+                    }
+                    if (i == frameCount / 2) {
+                        refExif = decoded.exif
+                        refUri = item.uri
+                    }
                 }
                 Triple(decoded.rgbMat, fw, fh)
             },
@@ -455,7 +466,11 @@ object FocusStackEngine {
             val (outMat, floatRgb, focusMapBmp) = if (!memPlan.useTiling) {
                 fuseStackStreaming(
                     frameCount = frameCount,
-                    getFrameRgb8u = { i -> getAlignedRoiMat(i) },
+                    getFrameRgb8u = { i ->
+                        val m = getAlignedRoiMat(i)
+                        val shouldRelease = alignedCache == null && i != alignment.referenceIndex
+                        m to shouldRelease
+                    },
                     width = roi.width,
                     height = roi.height,
                     options = options,
@@ -498,7 +513,7 @@ object FocusStackEngine {
                             val tile = batch[b]
                             val (tileOut, tileFloat, _) = fuseStackStreaming(
                                 frameCount = frameCount,
-                                getFrameRgb8u = { idx -> batchPatches[b][idx]!! },
+                                getFrameRgb8u = { idx -> batchPatches[b][idx]!! to false },
                                 width = tile.padWidth,
                                 height = tile.padHeight,
                                 options = options,

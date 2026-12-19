@@ -3,6 +3,8 @@ package com.lumistack.app.ui
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,7 +25,11 @@ import com.lumistack.app.engine.StackResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 class LumiStackViewModel(application: Application) : AndroidViewModel(application) {
@@ -72,17 +78,22 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
     var saveFeedback by mutableStateOf<String?>(null)
         private set
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var activeJob: Job? = null
 
     val currentFrames: List<LoadedFrameItem>
         get() = if (mode == AppMode.HDR) hdrFrames else focusFrames
 
-    private fun updateCurrentFrames(transform: (List<LoadedFrameItem>) -> List<LoadedFrameItem>) {
-        if (mode == AppMode.HDR) {
+    private fun updateFramesForMode(targetMode: AppMode, transform: (List<LoadedFrameItem>) -> List<LoadedFrameItem>) {
+        if (targetMode == AppMode.HDR) {
             hdrFrames = transform(hdrFrames)
-        } else if (mode == AppMode.FOCUS) {
+        } else if (targetMode == AppMode.FOCUS) {
             focusFrames = transform(focusFrames)
         }
+    }
+
+    private fun updateCurrentFrames(transform: (List<LoadedFrameItem>) -> List<LoadedFrameItem>) {
+        updateFramesForMode(mode, transform)
     }
 
     fun toggleTheme() {
@@ -103,7 +114,8 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun addUris(uris: List<Uri>) {
-        if (mode == AppMode.HOME || uris.isEmpty()) return
+        val targetMode = mode
+        if (targetMode == AppMode.HOME || uris.isEmpty()) return
         val ctx = getApplication<Application>()
         errorMsg = null
         loadingThumbs = true
@@ -117,41 +129,46 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
-            updateCurrentFrames { prev ->
+            updateFramesForMode(targetMode) { prev ->
                 val combined = prev + placeholders
-                if (mode == AppMode.FOCUS && autoSortByName) {
+                if (targetMode == AppMode.FOCUS && autoSortByName) {
                     combined.sortedWith { a, b -> naturalCompare(a.fileName, b.fileName) }
                 } else {
                     combined
                 }
             }
 
-            for (item in placeholders) {
-                try {
-                    val info = withContext(Dispatchers.IO) {
-                        ImageDecoderEngine.createThumbnail(ctx, item.uri, item.fileName, 320)
-                    }
-                    updateCurrentFrames { list ->
-                        list.map { f ->
-                            if (f.id == item.id) {
-                                f.copy(
-                                    thumbnail = info.bitmap,
-                                    width = info.width,
-                                    height = info.height,
-                                    exif = info.exif,
-                                    format = info.format,
-                                )
-                            } else f
+            val sem = Semaphore(4)
+            placeholders.map { item ->
+                async {
+                    try {
+                        val info = sem.withPermit {
+                            withContext(Dispatchers.IO) {
+                                ImageDecoderEngine.createThumbnail(ctx, item.uri, item.fileName, 320)
+                            }
                         }
-                    }
-                } catch (err: Throwable) {
-                    updateCurrentFrames { list ->
-                        list.map { f ->
-                            if (f.id == item.id) f.copy(error = err.message ?: "Ошибка декодирования") else f
+                        updateFramesForMode(targetMode) { list ->
+                            list.map { f ->
+                                if (f.id == item.id) {
+                                    f.copy(
+                                        thumbnail = info.bitmap,
+                                        width = info.width,
+                                        height = info.height,
+                                        exif = info.exif,
+                                        format = info.format,
+                                    )
+                                } else f
+                            }
+                        }
+                    } catch (err: Throwable) {
+                        updateFramesForMode(targetMode) { list ->
+                            list.map { f ->
+                                if (f.id == item.id) f.copy(error = err.message ?: "Ошибка декодирования") else f
+                            }
                         }
                     }
                 }
-            }
+            }.awaitAll()
             loadingThumbs = false
         }
     }
@@ -159,7 +176,6 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
     fun removeFrame(id: String) {
         if (processing) return
         updateCurrentFrames { list ->
-            list.find { it.id == id }?.thumbnail?.recycle()
             list.filterNot { it.id == id }
         }
     }
@@ -179,10 +195,7 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearAllFrames() {
         if (processing) return
-        updateCurrentFrames { list ->
-            list.forEach { it.thumbnail?.recycle() }
-            emptyList()
-        }
+        updateCurrentFrames { emptyList() }
         errorMsg = null
     }
 
@@ -202,10 +215,6 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun runProcessing() {
         if (mode == AppMode.HOME || processing) return
-        if (!LumiStackApp.openCvReady) {
-            errorMsg = "Не удалось инициализировать нативную библиотеку OpenCV."
-            return
-        }
         val valid = currentFrames.filter { it.error == null }
         if (valid.size < 2) {
             errorMsg = "Необходимо минимум 2 корректных изображения для объединения."
@@ -221,14 +230,17 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
         val targetMode = mode
         activeJob = viewModelScope.launch {
             try {
+                if (!LumiStackApp.ensureOpenCvReady()) {
+                    errorMsg = "Не удалось инициализировать нативную библиотеку OpenCV."
+                    return@launch
+                }
+                val postProgress: (ProgressEvent) -> Unit = { ev ->
+                    mainHandler.post { progress = ev }
+                }
                 val res = if (targetMode == AppMode.FOCUS) {
-                    FocusStackEngine.runFocusStack(ctx, valid, focusOptions) { ev ->
-                        progress = ev
-                    }
+                    FocusStackEngine.runFocusStack(ctx, valid, focusOptions, postProgress)
                 } else {
-                    HdrMergeEngine.runHdrMerge(ctx, valid, hdrOptions) { ev ->
-                        progress = ev
-                    }
+                    HdrMergeEngine.runHdrMerge(ctx, valid, hdrOptions, postProgress)
                 }
                 result = res
             } catch (_: CancellationException) {
