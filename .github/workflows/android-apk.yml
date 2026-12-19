@@ -26,7 +26,9 @@ jobs:
 
       - name: Run unit tests and build Release APK
         working-directory: android
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
