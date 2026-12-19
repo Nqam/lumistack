@@ -1,4 +1,4 @@
-export type AppMode = 'home' | 'focus' | 'hdr';
+export type AppMode = 'home' | 'focus' | 'hdr' | 'settings';
 
 export interface FrameExif {
   make?: string;

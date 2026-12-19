@@ -8,6 +8,7 @@ enum class AppMode {
     HOME,
     FOCUS,
     HDR,
+    SETTINGS,
 }
 
 enum class FocusAlgorithm {
@@ -132,4 +133,13 @@ data class ExportOutput(
     val sizeBytes: Long,
     val exifPreserved: Boolean,
     val exifNotice: String,
+)
+
+data class UpdateInfo(
+    val latestVersion: String,
+    val tagName: String,
+    val releaseNotes: String,
+    val releaseUrl: String,
+    val apkDownloadUrl: String?,
+    val hasUpdate: Boolean,
 )

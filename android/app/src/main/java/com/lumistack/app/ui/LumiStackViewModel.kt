@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.lumistack.app.BuildConfig
 import com.lumistack.app.LumiStackApp
 import com.lumistack.app.engine.AppMode
 import com.lumistack.app.engine.ExporterEngine
@@ -21,7 +22,12 @@ import com.lumistack.app.engine.HdrMergeOptions
 import com.lumistack.app.engine.ImageDecoderEngine
 import com.lumistack.app.engine.LoadedFrameItem
 import com.lumistack.app.engine.ProgressEvent
+import com.lumistack.app.engine.QualityMode
 import com.lumistack.app.engine.StackResult
+import com.lumistack.app.engine.UpdateChecker
+import com.lumistack.app.engine.UpdateInfo
+import org.opencv.core.Core
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,10 +48,40 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
     var darkTheme by mutableStateOf(prefs.getBoolean("dark_theme", true))
         private set
 
-    var showCompat by mutableStateOf(false)
+    var defaultQuality by mutableStateOf(
+        runCatching { QualityMode.valueOf(prefs.getString("default_quality", "FULL") ?: "FULL") }
+            .getOrDefault(QualityMode.FULL)
+    )
         private set
 
-    var autoSortByName by mutableStateOf(true)
+    var defaultExportFormat by mutableStateOf(
+        runCatching { ExportFormat.valueOf(prefs.getString("default_export_format", "JPEG") ?: "JPEG") }
+            .getOrDefault(ExportFormat.JPEG)
+    )
+        private set
+
+    var defaultJpegQuality by mutableStateOf(prefs.getInt("default_jpeg_quality", 96).coerceIn(90, 100))
+        private set
+
+    var autoSortByName by mutableStateOf(prefs.getBoolean("auto_sort_by_name", true))
+        private set
+
+    var cpuThreadLimit by mutableStateOf(prefs.getInt("cpu_thread_limit", 0))
+        private set
+
+    var autoCheckUpdates by mutableStateOf(prefs.getBoolean("auto_check_updates", true))
+        private set
+
+    var updateInfo by mutableStateOf<UpdateInfo?>(null)
+        private set
+
+    var updateBannerDismissed by mutableStateOf(false)
+        private set
+
+    var checkingUpdate by mutableStateOf(false)
+        private set
+
+    var updateStatusText by mutableStateOf<String?>(null)
         private set
 
     var focusFrames by mutableStateOf<List<LoadedFrameItem>>(emptyList())
@@ -57,8 +93,14 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
     var loadingThumbs by mutableStateOf(false)
         private set
 
-    var focusOptions by mutableStateOf(FocusStackOptions())
-    var hdrOptions by mutableStateOf(HdrMergeOptions())
+    var focusOptions by mutableStateOf(FocusStackOptions(quality = defaultQuality))
+    var hdrOptions by mutableStateOf(HdrMergeOptions(quality = defaultQuality))
+
+    init {
+        if (autoCheckUpdates) {
+            checkForUpdates(manual = false)
+        }
+    }
 
     var processing by mutableStateOf(false)
         private set
@@ -96,13 +138,87 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
         updateFramesForMode(mode, transform)
     }
 
-    fun toggleTheme() {
-        darkTheme = !darkTheme
-        prefs.edit().putBoolean("dark_theme", darkTheme).apply()
+    fun setDarkThemeEnabled(enabled: Boolean) {
+        darkTheme = enabled
+        prefs.edit().putBoolean("dark_theme", enabled).apply()
     }
 
-    fun setCompatVisible(visible: Boolean) {
-        showCompat = visible
+    fun updateDefaultQuality(q: QualityMode) {
+        defaultQuality = q
+        prefs.edit().putString("default_quality", q.name).apply()
+        focusOptions = focusOptions.copy(quality = q)
+        hdrOptions = hdrOptions.copy(quality = q)
+    }
+
+    fun updateDefaultExportFormat(fmt: ExportFormat) {
+        defaultExportFormat = fmt
+        prefs.edit().putString("default_export_format", fmt.name).apply()
+    }
+
+    fun updateDefaultJpegQuality(q: Int) {
+        val clamped = q.coerceIn(90, 100)
+        defaultJpegQuality = clamped
+        prefs.edit().putInt("default_jpeg_quality", clamped).apply()
+    }
+
+    fun updateCpuThreadLimit(limit: Int) {
+        cpuThreadLimit = limit
+        prefs.edit().putInt("cpu_thread_limit", limit).apply()
+        if (LumiStackApp.openCvReady) {
+            val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+            val target = if (limit <= 0) maxCores else limit.coerceIn(1, maxCores)
+            try {
+                Core.setNumThreads(target)
+            } catch (_: Throwable) {
+                // ignore
+            }
+        }
+    }
+
+    fun updateAutoCheckUpdates(enabled: Boolean) {
+        autoCheckUpdates = enabled
+        prefs.edit().putBoolean("auto_check_updates", enabled).apply()
+    }
+
+    fun dismissUpdateBanner() {
+        updateBannerDismissed = true
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        if (manual) {
+            updateStatusText = "Проверка релизов на GitHub…"
+        }
+        viewModelScope.launch {
+            try {
+                val info = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+                updateInfo = info
+                if (info.hasUpdate) {
+                    updateBannerDismissed = false
+                    updateStatusText = "Доступна новая версия v${info.latestVersion}"
+                } else if (manual) {
+                    updateStatusText = "Установлена актуальная версия (v${BuildConfig.VERSION_NAME})"
+                }
+            } catch (err: Throwable) {
+                if (manual) {
+                    updateStatusText = "Не удалось проверить: ${err.message ?: "нет сети"}"
+                }
+            } finally {
+                checkingUpdate = false
+            }
+        }
+    }
+
+    fun clearExportCache(): Long {
+        val exportDir = File(getApplication<Application>().cacheDir, "exports")
+        val files = exportDir.listFiles() ?: return 0L
+        var freed = 0L
+        for (f in files) {
+            val len = f.length()
+            if (f.delete()) freed += len
+        }
+        return freed
     }
 
     fun switchMode(next: AppMode) {
@@ -208,6 +324,7 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleAutoSortByName(enabled: Boolean) {
         autoSortByName = enabled
+        prefs.edit().putBoolean("auto_sort_by_name", enabled).apply()
         if (enabled && mode == AppMode.FOCUS) {
             sortByName()
         }
@@ -233,6 +350,13 @@ class LumiStackViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!LumiStackApp.ensureOpenCvReady()) {
                     errorMsg = "Не удалось инициализировать нативную библиотеку OpenCV."
                     return@launch
+                }
+                val maxCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+                val targetThreads = if (cpuThreadLimit <= 0) maxCores else cpuThreadLimit.coerceIn(1, maxCores)
+                try {
+                    Core.setNumThreads(targetThreads)
+                } catch (_: Throwable) {
+                    // ignore
                 }
                 val postProgress: (ProgressEvent) -> Unit = { ev ->
                     mainHandler.post { progress = ev }

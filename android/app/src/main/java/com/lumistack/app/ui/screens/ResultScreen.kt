@@ -90,6 +90,8 @@ fun ResultScreen(
     mode: AppMode,
     result: StackResult,
     sourceFileNames: List<String>,
+    defaultExportFormat: ExportFormat = ExportFormat.JPEG,
+    defaultJpegQuality: Int = 96,
     exportBusy: Boolean,
     saveFeedback: String?,
     onSaveGallery: (ExportFormat, Int) -> Unit,
@@ -104,8 +106,8 @@ fun ResultScreen(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
 
-    var exportFormat by remember { mutableStateOf(ExportFormat.JPEG) }
-    var jpegQuality by remember { mutableIntStateOf(96) }
+    var exportFormat by remember(defaultExportFormat) { mutableStateOf(defaultExportFormat) }
+    var jpegQuality by remember(defaultJpegQuality) { mutableIntStateOf(defaultJpegQuality) }
 
     val resImg = remember(result) { downscaleForDisplay(result.resultBitmap, 2560).asImageBitmap() }
     val origImg = remember(result) { downscaleForDisplay(result.referenceBitmap, 2560).asImageBitmap() }

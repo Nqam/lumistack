@@ -25,6 +25,8 @@ interface ResultViewProps {
   mode: 'focus' | 'hdr';
   result: StackResult;
   sourceFileNames: string[];
+  defaultExportFormat?: ExportFormat;
+  defaultJpegQuality?: number;
   onReprocess: () => void;
   onBackToSources: () => void;
 }
@@ -49,6 +51,8 @@ export function ResultView({
   mode,
   result,
   sourceFileNames,
+  defaultExportFormat = 'jpeg',
+  defaultJpegQuality = 96,
   onReprocess,
   onBackToSources,
 }: ResultViewProps) {
@@ -64,8 +68,8 @@ export function ResultView({
   const [splitPos, setSplitPos] = useState(50);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('jpeg');
-  const [jpegQuality, setJpegQuality] = useState(96);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>(defaultExportFormat);
+  const [jpegQuality, setJpegQuality] = useState(defaultJpegQuality);
   const [exporting, setExporting] = useState(false);
   const [lastExport, setLastExport] = useState<ExportOutput | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);

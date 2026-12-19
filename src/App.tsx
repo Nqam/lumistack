@@ -1,32 +1,56 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Download,
   Home,
-  Info,
   Layers,
-  Monitor,
-  Moon,
-  Smartphone,
-  Sun,
+  Settings,
   SunMedium,
+  X,
 } from 'lucide-react';
-import { CompatModal } from './components/CompatModal';
 import { HomeView } from './components/HomeView';
 import { ResultView } from './components/ResultView';
+import { SettingsView } from './components/SettingsView';
 import { WorkspaceView, type LoadedFrameItem } from './components/WorkspaceView';
 import { createThumbnailBlob } from './engine/decoder';
+import type { ExportFormat } from './engine/exporter';
 import type {
   AppMode,
   FocusStackOptions,
   HdrMergeOptions,
   ProgressEvent,
+  QualityMode,
   StackResult,
 } from './engine/types';
 import { clearSessionCache } from './utils/storage';
+import {
+  APP_VERSION,
+  checkLatestRelease,
+  type WebUpdateInfo,
+} from './utils/updateChecker';
 import { ProcessingClient } from './workers/workerClient';
 
 type LayoutMode = 'mobile' | 'desktop';
 type ThemeMode = 'dark' | 'light';
+
+function readStoredString(key: string, fallback: string): string {
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    if (v === 'true') return true;
+    if (v === 'false') return false;
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function detectInitialLayout(): LayoutMode {
   if (typeof window === 'undefined') return 'mobile';
@@ -35,13 +59,8 @@ function detectInitialLayout(): LayoutMode {
 }
 
 function getInitialTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem('lumistack-theme');
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return 'dark';
+  const saved = readStoredString('lumistack-theme', 'dark');
+  return saved === 'light' ? 'light' : 'dark';
 }
 
 function compareByFileName(a: LoadedFrameItem, b: LoadedFrameItem): number {
@@ -54,7 +73,7 @@ function compareByFileName(a: LoadedFrameItem, b: LoadedFrameItem): number {
 function getInitialMode(): AppMode {
   if (typeof window === 'undefined') return 'home';
   const h = window.location.hash.replace(/^#/, '');
-  if (h === 'focus' || h === 'hdr') return h;
+  if (h === 'focus' || h === 'hdr' || h === 'settings') return h;
   return 'home';
 }
 
@@ -62,28 +81,45 @@ export function App() {
   const [mode, setMode] = useState<AppMode>(getInitialMode);
   const [layout, setLayout] = useState<LayoutMode>(detectInitialLayout);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [showCompat, setShowCompat] = useState(false);
-  const [autoSortByName, setAutoSortByName] = useState(true);
+  const [autoSortByName, setAutoSortByName] = useState<boolean>(() => readStoredBool('lumistack-autosort', true));
+  const [defaultQuality, setDefaultQuality] = useState<QualityMode>(() =>
+    readStoredString('lumistack-quality', 'full') === 'preview' ? 'preview' : 'full'
+  );
+  const [defaultExportFormat, setDefaultExportFormat] = useState<ExportFormat>(() => {
+    const s = readStoredString('lumistack-export-fmt', 'jpeg');
+    return s === 'png' || s === 'tiff16' ? s : 'jpeg';
+  });
+  const [defaultJpegQuality, setDefaultJpegQuality] = useState<number>(() => {
+    const n = Number(readStoredString('lumistack-jpeg-q', '96'));
+    return Number.isFinite(n) && n >= 90 && n <= 100 ? n : 96;
+  });
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() =>
+    readStoredBool('lumistack-autocheck', true)
+  );
+  const [updateInfo, setUpdateInfo] = useState<WebUpdateInfo | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatusText, setUpdateStatusText] = useState<string | null>(null);
 
   const [focusFrames, setFocusFrames] = useState<LoadedFrameItem[]>([]);
   const [hdrFrames, setHdrFrames] = useState<LoadedFrameItem[]>([]);
   const [loadingThumbs, setLoadingThumbs] = useState(false);
 
-  const [focusOptions, setFocusOptions] = useState<FocusStackOptions>({
+  const [focusOptions, setFocusOptions] = useState<FocusStackOptions>(() => ({
     algorithm: 'pyramid',
     alignment: 'affine',
-    quality: 'full',
-  });
+    quality: defaultQuality,
+  }));
 
-  const [hdrOptions, setHdrOptions] = useState<HdrMergeOptions>({
+  const [hdrOptions, setHdrOptions] = useState<HdrMergeOptions>(() => ({
     mode: 'extended',
     autoSortByEv: true,
     align: true,
     ghostRemoval: true,
     toneStrength: 0.45,
     saturation: 1.0,
-    quality: 'full',
-  });
+    quality: defaultQuality,
+  }));
 
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
@@ -104,8 +140,33 @@ export function App() {
     }
   }, [theme]);
 
+  const handleCheckUpdates = async (manual: boolean) => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    if (manual) setUpdateStatusText('Проверка релизов на GitHub…');
+    try {
+      const info = await checkLatestRelease(APP_VERSION);
+      setUpdateInfo(info);
+      if (info.hasUpdate) {
+        setUpdateBannerDismissed(false);
+        setUpdateStatusText(`Доступна новая версия v${info.latestVersion}`);
+      } else if (manual) {
+        setUpdateStatusText(`Установлена актуальная версия (v${APP_VERSION})`);
+      }
+    } catch (err) {
+      if (manual) {
+        setUpdateStatusText(`Не удалось проверить: ${err instanceof Error ? err.message : 'ошибка сети'}`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   useEffect(() => {
     clearSessionCache();
+    if (autoCheckUpdates) {
+      handleCheckUpdates(false);
+    }
     const timer = window.setTimeout(() => {
       try {
         if (!workerRef.current) workerRef.current = new ProcessingClient();
@@ -118,6 +179,7 @@ export function App() {
       window.clearTimeout(timer);
       workerRef.current?.cancel();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const currentFrames = mode === 'hdr' ? hdrFrames : focusFrames;
@@ -126,7 +188,7 @@ export function App() {
   useEffect(() => {
     const onHashChange = () => {
       const h = window.location.hash.replace(/^#/, '');
-      const next: AppMode = h === 'focus' || h === 'hdr' ? h : 'home';
+      const next: AppMode = h === 'focus' || h === 'hdr' || h === 'settings' ? h : 'home';
       setMode((prev) => (prev === next ? prev : next));
     };
     window.addEventListener('hashchange', onHashChange);
@@ -301,7 +363,9 @@ export function App() {
                 ? 'Focus & HDR Studio'
                 : mode === 'focus'
                   ? 'Focus Stacking'
-                  : 'HDR / Bracketing'}
+                  : mode === 'hdr'
+                    ? 'HDR / Bracketing'
+                    : 'Настройки и система'}
             </span>
           </div>
         </div>
@@ -331,59 +395,98 @@ export function App() {
           >
             <SunMedium size={16} /> <span>HDR / Exposure</span>
           </button>
+          <button
+            type="button"
+            className={`nav-btn ${mode === 'settings' ? 'active' : ''}`}
+            onClick={() => switchMode('settings')}
+            disabled={processing}
+          >
+            <Settings size={16} /> <span>Настройки</span>
+          </button>
         </nav>
+      </header>
 
-        <div className="topbar-actions">
-          <div className="view-switch" role="group" aria-label="Режим интерфейса">
+      {updateInfo?.hasUpdate && !updateBannerDismissed && (
+        <div className="update-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <Download size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+            <span style={{ fontSize: 13, fontWeight: 600 }}>
+              Доступна новая версия v{updateInfo.latestVersion}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <a
+              className="btn btn-primary btn-sm"
+              href={updateInfo.apkDownloadUrl ?? updateInfo.releaseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ textDecoration: 'none' }}
+            >
+              Скачать
+            </a>
             <button
               type="button"
-              className={`view-switch-btn ${layout === 'mobile' ? 'active' : ''}`}
-              onClick={() => setLayout('mobile')}
-              title="Мобильный интерфейс"
+              className="mini-btn"
+              onClick={() => setUpdateBannerDismissed(true)}
+              aria-label="Скрыть уведомление"
             >
-              <Smartphone size={13} /> <span>Мобильный</span>
-            </button>
-            <button
-              type="button"
-              className={`view-switch-btn ${layout === 'desktop' ? 'active' : ''}`}
-              onClick={() => setLayout('desktop')}
-              title="Десктопный интерфейс"
-            >
-              <Monitor size={13} /> <span>ПК</span>
+              <X size={15} />
             </button>
           </div>
-
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            aria-label="Переключить тему"
-            title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
-          >
-            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-
-          <button
-            type="button"
-            className="icon-btn desktop-only"
-            onClick={() => setShowCompat(true)}
-            aria-label="Совместимость устройства"
-            title="Совместимость устройства"
-          >
-            <Info size={16} />
-          </button>
         </div>
-      </header>
+      )}
 
       {mode === 'home' && (
         <HomeView onSelectMode={(m) => switchMode(m)} />
       )}
 
-      {mode !== 'home' && result && (
+      {mode === 'settings' && (
+        <SettingsView
+          theme={theme}
+          layout={layout}
+          defaultQuality={defaultQuality}
+          defaultExportFormat={defaultExportFormat}
+          defaultJpegQuality={defaultJpegQuality}
+          autoSortByName={autoSortByName}
+          autoCheckUpdates={autoCheckUpdates}
+          checkingUpdate={checkingUpdate}
+          updateInfo={updateInfo}
+          updateStatusText={updateStatusText}
+          onChangeTheme={setTheme}
+          onChangeLayout={setLayout}
+          onChangeDefaultQuality={(q) => {
+            setDefaultQuality(q);
+            try { localStorage.setItem('lumistack-quality', q); } catch { /* ignore */ }
+            setFocusOptions((o) => ({ ...o, quality: q }));
+            setHdrOptions((o) => ({ ...o, quality: q }));
+          }}
+          onChangeDefaultExportFormat={(fmt) => {
+            setDefaultExportFormat(fmt);
+            try { localStorage.setItem('lumistack-export-fmt', fmt); } catch { /* ignore */ }
+          }}
+          onChangeDefaultJpegQuality={(q) => {
+            setDefaultJpegQuality(q);
+            try { localStorage.setItem('lumistack-jpeg-q', String(q)); } catch { /* ignore */ }
+          }}
+          onToggleAutoSortByName={(enabled) => {
+            handleToggleAutoSortByName(enabled);
+            try { localStorage.setItem('lumistack-autosort', String(enabled)); } catch { /* ignore */ }
+          }}
+          onToggleAutoCheckUpdates={(enabled) => {
+            setAutoCheckUpdates(enabled);
+            try { localStorage.setItem('lumistack-autocheck', String(enabled)); } catch { /* ignore */ }
+          }}
+          onCheckUpdates={() => handleCheckUpdates(true)}
+        />
+      )}
+
+      {(mode === 'focus' || mode === 'hdr') && result && (
         <ResultView
           mode={mode}
           result={result}
           sourceFileNames={currentFrames.filter((f) => !f.error).map((f) => f.file.name)}
+          defaultExportFormat={defaultExportFormat}
+          defaultJpegQuality={defaultJpegQuality}
           onReprocess={() => {
             setResult(null);
             setTimeout(() => handleRun(), 0);
@@ -392,7 +495,7 @@ export function App() {
         />
       )}
 
-      {mode !== 'home' && !result && (
+      {(mode === 'focus' || mode === 'hdr') && !result && (
         <WorkspaceView
           mode={mode}
           frames={currentFrames}
@@ -443,14 +546,13 @@ export function App() {
         </button>
         <button
           type="button"
-          className={`nav-btn ${showCompat ? 'active' : ''}`}
-          onClick={() => setShowCompat(true)}
+          className={`nav-btn ${mode === 'settings' ? 'active' : ''}`}
+          onClick={() => switchMode('settings')}
+          disabled={processing}
         >
-          <Info size={18} /> <span>Инфо</span>
+          <Settings size={18} /> <span>Настройки</span>
         </button>
       </nav>
-
-      {showCompat && <CompatModal onClose={() => setShowCompat(false)} />}
     </div>
   );
 }

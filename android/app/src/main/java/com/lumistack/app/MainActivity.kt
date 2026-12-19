@@ -1,5 +1,7 @@
 package com.lumistack.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -11,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,12 +25,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,16 +42,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lumistack.app.engine.AppMode
 import com.lumistack.app.ui.LumiStackViewModel
-import com.lumistack.app.ui.screens.CompatDialog
 import com.lumistack.app.ui.screens.HomeScreen
 import com.lumistack.app.ui.screens.ResultScreen
+import com.lumistack.app.ui.screens.SettingsScreen
 import com.lumistack.app.ui.screens.WorkspaceScreen
 import com.lumistack.app.ui.theme.LocalLumiColors
 import com.lumistack.app.ui.theme.LumiStackTheme
@@ -67,6 +74,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LumiStackRoot(vm: LumiStackViewModel) {
     val c = LocalLumiColors.current
+    val ctx = LocalContext.current
 
     BackHandler(enabled = vm.mode != AppMode.HOME || vm.result != null) {
         when {
@@ -87,71 +95,92 @@ private fun LumiStackRoot(vm: LumiStackViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (vm.mode != AppMode.HOME) {
-                            IconButton(
-                                onClick = {
-                                    if (vm.result != null) vm.backToSources()
-                                    else if (!vm.processing) vm.switchMode(AppMode.HOME)
-                                },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, c.border, RoundedCornerShape(8.dp)),
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = c.text, modifier = Modifier.size(18.dp))
-                            }
-                        } else {
-                            Icon(Icons.Default.Layers, contentDescription = null, tint = c.accent, modifier = Modifier.size(24.dp))
+                    if (vm.mode != AppMode.HOME) {
+                        IconButton(
+                            onClick = {
+                                if (vm.result != null) vm.backToSources()
+                                else if (!vm.processing) vm.switchMode(AppMode.HOME)
+                            },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, c.border, RoundedCornerShape(8.dp)),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = c.text, modifier = Modifier.size(18.dp))
                         }
-
-                        Column {
-                            Text("LumiStack", color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(
-                                when (vm.mode) {
-                                    AppMode.HOME -> "Focus & HDR Studio (Native)"
-                                    AppMode.FOCUS -> "Focus Stacking"
-                                    AppMode.HDR -> "HDR / Bracketing"
-                                },
-                                color = c.muted,
-                                fontSize = 11.sp,
-                            )
-                        }
+                    } else {
+                        Icon(Icons.Default.Layers, contentDescription = null, tint = c.accent, modifier = Modifier.size(24.dp))
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconButton(
-                            onClick = { vm.toggleTheme() },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, c.border, RoundedCornerShape(8.dp)),
+                    Column {
+                        Text("LumiStack", color = c.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            when (vm.mode) {
+                                AppMode.HOME -> "Focus & HDR Studio (Native)"
+                                AppMode.FOCUS -> "Focus Stacking"
+                                AppMode.HDR -> "HDR / Bracketing"
+                                AppMode.SETTINGS -> "Настройки и система"
+                            },
+                            color = c.muted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
+                val update = vm.updateInfo
+                if (update != null && update.hasUpdate && !vm.updateBannerDismissed) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                if (vm.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                contentDescription = "Тема",
-                                tint = c.text,
-                                modifier = Modifier.size(17.dp),
+                            Icon(Icons.Default.Download, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                "Доступно обновление v${update.latestVersion}",
+                                color = c.text,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        IconButton(
-                            onClick = { vm.setCompatVisible(true) },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, c.border, RoundedCornerShape(8.dp)),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Default.Info, contentDescription = "Ресурсы", tint = c.text, modifier = Modifier.size(17.dp))
+                            Button(
+                                onClick = {
+                                    val url = update.apkDownloadUrl ?: update.releaseUrl
+                                    runCatching {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("Скачать", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            IconButton(
+                                onClick = { vm.dismissUpdateBanner() },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Скрыть", tint = c.muted, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
+
                 HorizontalDivider(color = c.border)
             }
         },
@@ -178,8 +207,8 @@ private fun LumiStackRoot(vm: LumiStackViewModel) {
                     BottomTabItem(Icons.Default.WbSunny, "HDR", vm.mode == AppMode.HDR, !vm.processing) {
                         vm.switchMode(AppMode.HDR)
                     }
-                    BottomTabItem(Icons.Default.Info, "Инфо", vm.showCompat, true) {
-                        vm.setCompatVisible(true)
+                    BottomTabItem(Icons.Default.Settings, "Настройки", vm.mode == AppMode.SETTINGS, !vm.processing) {
+                        vm.switchMode(AppMode.SETTINGS)
                     }
                 }
             }
@@ -192,10 +221,33 @@ private fun LumiStackRoot(vm: LumiStackViewModel) {
         ) {
             when {
                 vm.mode == AppMode.HOME -> HomeScreen { vm.switchMode(it) }
+                vm.mode == AppMode.SETTINGS -> SettingsScreen(
+                    darkTheme = vm.darkTheme,
+                    defaultQuality = vm.defaultQuality,
+                    defaultExportFormat = vm.defaultExportFormat,
+                    defaultJpegQuality = vm.defaultJpegQuality,
+                    autoSortByName = vm.autoSortByName,
+                    cpuThreadLimit = vm.cpuThreadLimit,
+                    autoCheckUpdates = vm.autoCheckUpdates,
+                    checkingUpdate = vm.checkingUpdate,
+                    updateInfo = vm.updateInfo,
+                    updateStatusText = vm.updateStatusText,
+                    onSetDarkTheme = { vm.setDarkThemeEnabled(it) },
+                    onSetDefaultQuality = { vm.updateDefaultQuality(it) },
+                    onSetDefaultExportFormat = { vm.updateDefaultExportFormat(it) },
+                    onSetDefaultJpegQuality = { vm.updateDefaultJpegQuality(it) },
+                    onSetAutoSortByName = { vm.toggleAutoSortByName(it) },
+                    onSetCpuThreadLimit = { vm.updateCpuThreadLimit(it) },
+                    onSetAutoCheckUpdates = { vm.updateAutoCheckUpdates(it) },
+                    onCheckUpdates = { vm.checkForUpdates(manual = true) },
+                    onClearCache = { vm.clearExportCache() },
+                )
                 vm.result != null -> ResultScreen(
                     mode = vm.mode,
                     result = vm.result!!,
                     sourceFileNames = vm.currentFrames.filter { it.error == null }.map { it.fileName },
+                    defaultExportFormat = vm.defaultExportFormat,
+                    defaultJpegQuality = vm.defaultJpegQuality,
                     exportBusy = vm.exportBusy,
                     saveFeedback = vm.saveFeedback,
                     onSaveGallery = { fmt, q -> vm.saveToGallery(fmt, q) },
@@ -226,10 +278,6 @@ private fun LumiStackRoot(vm: LumiStackViewModel) {
                 )
             }
         }
-    }
-
-    if (vm.showCompat) {
-        CompatDialog { vm.setCompatVisible(false) }
     }
 }
 

@@ -6,6 +6,7 @@ import com.lumistack.app.engine.FocusStackEngine
 import com.lumistack.app.engine.FrameExif
 import com.lumistack.app.engine.ImageDecoderEngine
 import com.lumistack.app.engine.Tiff16Encoder
+import com.lumistack.app.engine.UpdateChecker
 import com.lumistack.app.ui.LumiStackViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -73,6 +74,14 @@ class EnginePureLogicTest {
     fun mainActivity_existsInManifestPackage() {
         val cls = Class.forName("com.lumistack.app.MainActivity")
         assertEquals("com.lumistack.app.MainActivity", cls.name)
+    }
+
+    @Test
+    fun updateChecker_comparesSemanticVersionsCorrectly() {
+        assertTrue(UpdateChecker.isNewerVersion("v1.0.3-android", "1.0.2"))
+        assertTrue(UpdateChecker.isNewerVersion("v1.1.0", "1.0.2"))
+        assertEquals(false, UpdateChecker.isNewerVersion("v1.0.2-android", "1.0.2"))
+        assertEquals(false, UpdateChecker.isNewerVersion("v0.9.9", "1.0.2"))
     }
 
     @Test
