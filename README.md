@@ -1,8 +1,11 @@
-# LumiStack — Мобильное веб-приложение для Focus Stacking и Exposure Blending (HDR)
+# LumiStack — Focus Stacking и HDR (Web + Native Android)
 
-**Живая версия на GitHub Pages:** https://nqam.github.io/lumistack/
+**Веб-версия (GitHub Pages):** https://nqam.github.io/lumistack/  
+**Android APK (Native C++ / многопоточно):** [Скачать LumiStack-android.apk](https://github.com/Nqam/lumistack/releases/latest/download/LumiStack-android.apk) (также лежит в [`apk/LumiStack-android.apk`](apk/LumiStack-android.apk))
 
-**LumiStack** — это полностью клиентское, приватное PWA-приложение (Mobile First) для объединения фотографий **Focus Bracketing** и **Exposure Bracketing / HDR** прямо в браузере смартфона или ПК без отправки снимков на сервер.
+**LumiStack** развивается параллельно в двух полноценных версиях с единой логикой обработки:
+1. **Web / PWA** — работает прямо в браузере смартфона или ПК через WebAssembly и Web Worker без установки.
+2. **Native Android (`android/`)** — нативное приложение на Kotlin + Jetpack Compose + OpenCV 4.10 C++ (использует все ядра CPU, нативную память без ограничений браузерного WASM, аппаратный `ImageDecoder` и прямое сохранение в галерею `Pictures/LumiStack`).
 
 ---
 
@@ -60,6 +63,15 @@ npm run build
 npm test
 ```
 
+## Сборка Android-версии (APK)
+
+```bash
+cd android
+./gradlew testDebugUnitTest assembleRelease
+```
+
+Готовый подписанный APK формируется в `android/app/build/outputs/apk/release/app-release.apk`. Автоматическая сборка APK в CI настроена через `.github/workflows/android-apk.yml`.
+
 ## Публикация на GitHub Pages
 
-Репозиторий настроен на автоматическую публикацию через `.github/workflows/deploy.yml` при каждом push в ветку `main` с `VITE_BASE_PATH=/lumistack/` и относительными путями PWA (`./manifest.webmanifest`, `./sw.js`).
+Репозиторий настроен на автоматическую публикацию веб-версии через `.github/workflows/deploy.yml` при каждом push в ветку `main` с `VITE_BASE_PATH=/lumistack/` и относительными путями PWA (`./manifest.webmanifest`, `./sw.js`).

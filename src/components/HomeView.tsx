@@ -1,4 +1,4 @@
-import { Layers, ShieldCheck, SunMedium, ArrowRight } from 'lucide-react';
+import { Layers, ShieldCheck, SunMedium, ArrowRight, Smartphone } from 'lucide-react';
 import type { AppMode } from '../engine/types';
 
 interface HomeViewProps {
@@ -90,6 +90,26 @@ export function HomeView({ onSelectMode }: HomeViewProps) {
           <span className="chip">Olympus ORF</span>
           <span className="chip">Panasonic RW2</span>
         </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <h4 className="panel-title">Android-приложение (Native C++ / Многопоточно)</h4>
+          <span className="sim-pill">APK · arm64</span>
+        </div>
+        <p className="muted small" style={{ margin: 0 }}>
+          Для максимальной скорости на смартфонах: использует все ядра процессора и всю доступную ОЗУ
+          нативного OpenCV 4.10 C++ без ограничений браузерного WebAssembly.
+        </p>
+        <a
+          className="btn btn-primary"
+          href="https://github.com/Nqam/lumistack/releases/latest/download/LumiStack-android.apk"
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ textDecoration: 'none', alignSelf: 'flex-start' }}
+        >
+          <Smartphone size={16} /> Скачать LumiStack-android.apk
+        </a>
       </div>
 
       <div className="privacy-banner">
